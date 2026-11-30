@@ -205,7 +205,9 @@
   .foot a{color:var(--accent-soft);text-decoration:none;font-weight:600;}
   .age-mark{display:inline-block;border:1.5px solid var(--accent-2);color:var(--accent-2);border-radius:8px;padding:1px 7px;font-weight:800;font-size:11px;margin-right:6px;}
 
-  /* ---------- возрастной гейт ---------- */
+  .age-note{margin:10px 0 0;font-size:11px;line-height:1.5;color:var(--muted-dim);text-align:center;}
+  .age-note .age-mark{margin-right:4px;padding:0 5px;font-size:10px;}
+  /* ---------- возрастной гейт (не используется) ---------- */
   .age-gate{position:fixed;inset:0;z-index:300;display:none;align-items:center;justify-content:center;padding:24px;text-align:center;
     background:
       radial-gradient(ellipse 80% 50% at 50% 0%, rgba(61,139,255,.35), transparent 65%),
@@ -1229,7 +1231,7 @@
               aria-label="Открыть каталог" aria-controls="sidebarMenu" aria-expanded="false">
         <span class="burger-lines" aria-hidden="true"><i></i><i></i><i></i></span>
       </button>
-      <span class="wordmark">Борис Бритва</span>
+      <span class="wordmark">Борис Бритва</span><span class="age-mark" style="margin:0 0 0 8px;font-size:10px;padding:0 5px;">18+</span>
     </div>
     <div class="header-actions">
       <button class="icon-btn" id="reviewsBtn" type="button" aria-label="Отзывы">
@@ -1293,6 +1295,7 @@
 
   <footer class="foot">
     <p><span class="age-mark">18+</span><a href="#" id="footContact">@britvaboris1</a></p>
+    <p>Магазин предназначен для лиц старше 18 лет. Продажа несовершеннолетним запрещена.</p>
   </footer>
 </div>
 
@@ -1324,6 +1327,7 @@
     <div class="label">Вкус / цвет</div>
     <div class="sizes" id="pdSizes"></div>
     <button class="btn-primary" id="pdAdd">Добавить в корзину</button>
+    <p class="age-note"><span class="age-mark">18+</span>Товар для лиц старше 18 лет</p>
     <button class="btn-secondary" id="pdAskBtn">
       <span class="btn-icon-label">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 19H7a4 4 0 0 1-4-4V9a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v6a4 4 0 0 1-4 4h-3l-3.5 3v-3Z"/><path d="M12 8.5v.01M9.5 11a2.5 2.5 0 0 1 5 0c0 1.4-1.2 1.8-2 2.4-.4.3-.5.6-.5 1.1"/></svg>
@@ -1452,6 +1456,7 @@
     <div class="cart-subtotal loy-line" id="cartPointsRow" style="display:none;"><span>Скидка баллами</span><span id="cartPoints">−0 ₽</span></div>
     <div class="cart-total"><span>Итого</span><b id="cartTotal"><s class="loy-old" id="cartOld"></s><span id="cartNew">0 ₽</span></b></div>
     <button class="btn-primary" id="checkoutBtn">Оформить заказ</button>
+    <p class="age-note"><span class="age-mark">18+</span>Продажа лицам младше 18 лет запрещена</p>
   </div>
 </div>
 
@@ -1517,6 +1522,7 @@
     <div class="form-error" id="coError"></div>
 
     <button class="btn-primary" id="coSubmitBtn" style="margin-top:18px;">Подтвердить заказ</button>
+    <p class="age-note"><span class="age-mark">18+</span>Оформляя заказ, вы подтверждаете, что вам есть 18 лет</p>
   </div>
 </div>
 
@@ -1557,17 +1563,6 @@
     <div class="profile-user" id="profileUser"></div>
     <div class="label" style="margin-top:22px;">История заказов</div>
     <div id="ordersList"></div>
-  </div>
-</div>
-
-<div class="age-gate" id="ageGate">
-  <div class="age-box">
-    <div class="age-actions">
-      <h2 class="age-q">Вам есть 18 лет?</h2>
-      <button class="btn-primary" id="ageYes">Да</button>
-      <button class="age-deny" id="ageNo">Нет</button>
-    </div>
-    <div class="age-blocked">Каталог доступен только с 18 лет.</div>
   </div>
 </div>
 
@@ -3006,19 +3001,6 @@ fetch('/api/config').then(r => r.ok ? r.json() : null).then(c => {
 // --- баланс баллов: при открытии и при возврате в приложение ---
 loadLoyalty();
 document.addEventListener('visibilitychange', () => { if (!document.hidden) loadLoyalty(); });
-
-// --- 18+ ---
-(function ageGate(){
-  const gate = document.getElementById('ageGate');
-  let ok = false;
-  try { ok = localStorage.getItem('sh_age_ok') === '1'; } catch(e){}
-  if (!ok) gate.classList.add('show');
-  document.getElementById('ageYes').onclick = () => {
-    try { localStorage.setItem('sh_age_ok', '1'); } catch(e){}
-    gate.classList.remove('show');
-  };
-  document.getElementById('ageNo').onclick = () => gate.classList.add('denied');
-})();
 
 
 // --- актуальные остатки: подтягиваем с сервера при возврате в приложение и после заказа ---
