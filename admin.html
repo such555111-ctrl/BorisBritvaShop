@@ -1301,13 +1301,13 @@ async function sendQuestionMessage(id){
 }
 
 // --- Баллы покупателей -------------------------------------------------
-let loyalty = { customers: [], point_value: 0.5, total_points: 0, with_points: 0 };
+let loyalty = { customers: [], point_value: 1, total_points: 0, with_points: 0 };
 let loyQuery = '';
 let loyCurrent = null;       // клиент, открытый в окне управления
 let loyAction = 'subtract';
 
 const nfmt = n => Number(n||0).toLocaleString('ru-RU');
-const pointsRub = n => nfmt(Math.round(n * (loyalty.point_value || 0.5) * 100) / 100) + ' ₽';
+const pointsRub = n => nfmt(Math.round(n * (loyalty.point_value || 1) * 100) / 100) + ' ₽';
 
 async function loadLoyalty(){
   loyalty = await api('/api/admin/loyalty');

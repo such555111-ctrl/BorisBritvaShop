@@ -93,7 +93,7 @@ def _env_float(name, default):
     except ValueError:
         return float(default)
 
-POINT_VALUE = _env_float("POINT_VALUE_RUB", 0.5)             # 1 балл = 0,5 ₽
+POINT_VALUE = _env_float("POINT_VALUE_RUB", 1)               # 1 балл = 1 ₽
 CASHBACK_PERCENT = _env_float("CASHBACK_PERCENT", 5)        # % кешбэка от суммы заказа
 MAX_POINTS_PERCENT = _env_float("MAX_POINTS_PERCENT", 30)   # макс. доля суммы заказа, которую можно оплатить баллами
 
@@ -1799,7 +1799,7 @@ def max_points_for(goods_total):
 
 
 def cashback_points(paid_rub):
-    """Кешбэк в баллах: round((сумма_заказа * 5%) / 0,5), округление «half up»."""
+    """Кешбэк в баллах: round((сумма_заказа * 5%) / 1), округление «half up»."""
     return int(math.floor(paid_rub * CASHBACK_PERCENT / 100 / POINT_VALUE + 0.5 + 1e-9))
 
 
@@ -1945,7 +1945,7 @@ def create_order():
             abort(400, description=f"Баллами можно оплатить не больше {MAX_POINTS_PERCENT:g}% суммы заказа "
                                    f"(до {max_points} баллов)")
 
-    points_discount = round(points_to_spend * POINT_VALUE, 2)      # скидка в рублях = баллы * 0,5
+    points_discount = round(points_to_spend * POINT_VALUE, 2)      # скидка в рублях = баллы * 1
     total = round(goods_total - points_discount + delivery["fee"], 2)   # к оплате рублями
     cashback = cashback_points(goods_total) if customer_chat_id else 0  # 5% от суммы заказа (товары после промокода)
 
