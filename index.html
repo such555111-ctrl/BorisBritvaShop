@@ -1640,7 +1640,7 @@ function loyaltyCalc(goods){
            balanceRub: round2(balance * pv), availRub: round2(avail * pv), spendRub: round2(spend * pv) };
 }
 
-// Кешбэк баллами: round((сумма_рублями × 5%) / 0,5), округление «half up» — как на сервере.
+// Кешбэк баллами: round((сумма_заказа × 5%) / 0,5), округление «half up» — как на сервере.
 const cashbackPoints = paid => Math.floor(paid * LOYALTY.cashbackPercent / 100 / LOYALTY.pointValue + 0.5 + 1e-9);
 
 // Плавный пересчёт суммы: число «докручивается» до нового значения, блок коротко подсвечивается.
@@ -2731,7 +2731,7 @@ function checkoutTotal(){
   const fee = coState.mode === 'delivery' ? deliveryFeeFor(goods) : 0;
   const loy = loyaltyCalc(goods);
   const total = round2(goods - loy.spendRub + fee);
-  const cashback = Number.isFinite(loyaltyBalance) ? cashbackPoints(total) : 0;   // баллы за сумму, оплаченную рублями
+  const cashback = Number.isFinite(loyaltyBalance) ? cashbackPoints(goods) : 0;   // 5% от суммы заказа (товары после промокода)
   return { subtotal, discount, fee, points: loy.spend, pointsRub: loy.spendRub, cashback, total };
 }
 
