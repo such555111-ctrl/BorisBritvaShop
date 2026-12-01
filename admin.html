@@ -553,6 +553,7 @@
     <button class="tab-btn active" data-tab="products">Товары</button>
     <button class="tab-btn" data-tab="categories">Категории</button>
     <button class="tab-btn" data-tab="menu">Меню</button>
+    <button class="tab-btn" data-tab="points">Пункты</button>
     <button class="tab-btn" data-tab="orders">Заказы<span class="tab-badge" id="ordersBadge" style="display:none;"></span></button>
     <button class="tab-btn" data-tab="questions">Вопросы<span class="tab-badge" id="questionsBadge" style="display:none;"></span></button>
     <button class="tab-btn" data-tab="reviews">Отзывы<span class="tab-badge" id="reviewsBadge" style="display:none;"></span></button>
@@ -640,6 +641,52 @@
     <div class="modal-actions">
       <button class="btn-outline" id="catCancelBtn">Отмена</button>
       <button class="btn" id="catSaveBtn">Сохранить</button>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="ppOverlay">
+  <div class="modal">
+    <div class="modal-title" id="ppModalTitle">Новый пункт выдачи</div>
+    <div class="muted">Появится на карте при оформлении заказа с доставкой 5Post / СДЭК</div>
+
+    <label>Служба</label>
+    <select class="sel" id="ppService">
+      <option value="fivepost">5Post</option>
+      <option value="cdek">СДЭК</option>
+    </select>
+
+    <label>Название</label>
+    <input type="text" id="ppName" maxlength="120" placeholder="Пятёрочка, постамат 5Post">
+
+    <label>Адрес (город, улица, дом)</label>
+    <input type="text" id="ppAddress" maxlength="250" placeholder="Казань, ул. Баумана, 10">
+    <button class="btn-outline" type="button" id="ppFindBtn" style="margin-top:8px;width:100%;">📍 Найти на карте по адресу</button>
+    <div class="muted" id="ppFindInfo" style="margin-top:6px;"></div>
+
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+      <div><label>Широта</label><input type="text" id="ppLat" inputmode="decimal" placeholder="55.7887"></div>
+      <div><label>Долгота</label><input type="text" id="ppLng" inputmode="decimal" placeholder="49.1221"></div>
+    </div>
+
+    <div class="error" id="ppError"></div>
+    <div class="modal-actions">
+      <button class="btn-outline" id="ppCancelBtn">Отмена</button>
+      <button class="btn" id="ppSaveBtn">Сохранить</button>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="ppImportOverlay">
+  <div class="modal">
+    <div class="modal-title">Импорт списком</div>
+    <div class="muted">Одна строка — один пункт: <b>служба; название; адрес</b><br>Служба: 5post или cdek. Координаты определятся автоматически (около секунды на пункт).</div>
+    <textarea id="ppImportText" style="min-height:160px;" placeholder="cdek; СДЭК Баумана; Казань, ул. Баумана, 10&#10;5post; Пятёрочка; Казань, пр. Победы, 100"></textarea>
+    <div class="muted" id="ppImportInfo" style="margin-top:8px;"></div>
+    <div class="error" id="ppImportError"></div>
+    <div class="modal-actions">
+      <button class="btn-outline" id="ppImportCancel">Закрыть</button>
+      <button class="btn" id="ppImportGo">Импортировать</button>
     </div>
   </div>
 </div>
@@ -891,7 +938,7 @@ async function enterApp(){
   await loadPromos();
 }
 
-const TAB_TITLES = { products:'Товары', categories:'Категории', menu:'Боковое меню', orders:'Заказы', questions:'Вопросы', reviews:'Отзывы', promos:'Промокоды', loyalty:'Баллы покупателей' };
+const TAB_TITLES = { products:'Товары', categories:'Категории', menu:'Боковое меню', points:'Пункты выдачи на карте', orders:'Заказы', questions:'Вопросы', reviews:'Отзывы', promos:'Промокоды', loyalty:'Баллы покупателей' };
 
 document.querySelectorAll('.tab-btn').forEach(btn=>{
   btn.onclick = async () => {
@@ -899,7 +946,7 @@ document.querySelectorAll('.tab-btn').forEach(btn=>{
     document.querySelectorAll('.tab-btn').forEach(b=>b.classList.remove('active'));
     btn.classList.add('active');
     currentTab = btn.dataset.tab;
-    document.getElementById('addBtn').style.display = (currentTab === 'products' || currentTab === 'promos' || currentTab === 'categories' || currentTab === 'menu') ? 'flex' : 'none';
+    document.getElementById('addBtn').style.display = (currentTab === 'products' || currentTab === 'promos' || currentTab === 'categories' || currentTab === 'menu' || currentTab === 'points') ? 'flex' : 'none';
     document.getElementById('viewTitle').textContent = TAB_TITLES[currentTab] || '';
     if (currentTab === 'products'){
       await loadProducts();
@@ -907,6 +954,8 @@ document.querySelectorAll('.tab-btn').forEach(btn=>{
       try { await loadCategories(); } catch(e){ showToast(e.message); }
     } else if (currentTab === 'menu'){
       try { await loadCategories(); await loadMenu(); } catch(e){ showToast(e.message); }
+    } else if (currentTab === 'points'){
+      try { await loadPoints(); } catch(e){ showToast(e.message); }
     } else if (currentTab === 'orders'){
       await loadOrders();
       renderOrders();
@@ -1797,6 +1846,7 @@ document.getElementById('addBtn').onclick = () => {
   if (currentTab === 'promos') openPromoModal(null);
   else if (currentTab === 'categories') openCatModal(null, null);
   else if (currentTab === 'menu') openMenuModal(null);
+  else if (currentTab === 'points') openPointModal(null);
   else openModal(null);
 };
 
@@ -1920,7 +1970,7 @@ const CAT_LEVEL_LABEL = ['категория', 'бренд / подкатего�
 
 function catChildren(parentId){
   return categories.filter(c => (c.parent_id == null ? null : c.parent_id) === (parentId == null ? null : parentId))
-                   .sort((a, b) => a.id - b.id);
+                   .sort((a, b) => ((Number.isInteger(a.pos) ? a.pos : 1e9) - (Number.isInteger(b.pos) ? b.pos : 1e9)) || (a.id - b.id));
 }
 // плоский обход дерева: [{cat, depth}]
 function catFlat(exceptId){
@@ -1944,6 +1994,212 @@ function idsForPath(names){
   return ids;
 }
 
+// --- Пункты выдачи для карты -----------------------------------------------
+let points = [];
+let editingPointId = null;
+const PP_NAMES = { fivepost:'5Post', cdek:'СДЭК' };
+
+async function loadPoints(){
+  points = await api('/api/admin/pickup_points');
+  if (currentTab === 'points') renderPoints();
+  return points;
+}
+
+function renderPoints(){
+  const list = document.getElementById('list');
+  document.getElementById('countLabel').textContent = points.length ? `${points.length} пунктов на карте` : '';
+  const head = `<div class="fp-box" id="fpBox" style="margin-bottom:12px;padding:12px;border:1px solid var(--line);border-radius:12px;">
+      <div style="font-weight:700;margin-bottom:4px;">5Post через API</div>
+      <div class="muted" id="fpInfo">Проверяю…</div>
+      <button class="btn-outline" id="fpSyncBtn" style="width:100%;margin-top:10px;" disabled>🔄 Загрузить пункты 5Post</button>
+    </div>
+    <details class="fp-box" id="shipBox" style="margin-bottom:12px;padding:12px;border:1px solid var(--line);border-radius:12px;">
+      <summary style="font-weight:700;cursor:pointer;">💶 Стоимость доставки 5Post</summary>
+      <div class="muted" style="margin-top:8px;">Отправка физлицом, предоплата, посылка XS. Цена = тариф зоны пункта + доплата за заявленную стоимость (сумму товаров).</div>
+      <div id="shipForm" style="margin-top:10px;"><div class="muted">Загружаю…</div></div>
+    </details>
+    <div style="display:flex;gap:8px;margin-bottom:12px;"><button class="btn-outline" id="ppImportBtn" style="flex:1;">📥 Импорт списком</button></div>`;
+  if (!points.length){
+    list.innerHTML = head + '<div class="empty">Пунктов пока нет — нажмите «+» или «Импорт списком».</div>';
+  } else {
+    list.innerHTML = head + '<div class="cat-tree">' + points.map(p => `
+      <div class="cat-row">
+        <span class="cat-ico">${p.service === 'cdek' ? '🟩' : '🟥'}</span>
+        <div class="cat-name">${escCat(p.name)}<small>${PP_NAMES[p.service] || p.service} · ${escCat(p.address)}</small></div>
+        <div class="cat-btns">
+          <button class="cat-btn" data-pp-edit="${p.id}" title="Изменить"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>
+          <button class="cat-btn del" data-pp-del="${p.id}" title="Удалить"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 7h16"/><path d="M6 7l1 13a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-13"/><path d="M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3"/></svg></button>
+        </div>
+      </div>`).join('') + '</div>';
+  }
+  document.getElementById('ppImportBtn').onclick = openImportModal;
+  refreshFpStatus();
+  list.querySelectorAll('[data-pp-edit]').forEach(b => b.onclick = () => openPointModal(Number(b.dataset.ppEdit)));
+  list.querySelectorAll('[data-pp-del]').forEach(b => b.onclick = async () => {
+    const p = points.find(x => x.id === Number(b.dataset.ppDel));
+    if (!p || !confirm(`Удалить пункт «${p.name}»?`)) return;
+    try { await api(`/api/admin/pickup_points/${p.id}`, { method:'DELETE' }); showToast('Пункт удалён'); await loadPoints(); }
+    catch(e){ showToast(e.message); }
+  });
+}
+
+async function loadShipForm(){
+  const box = document.getElementById('shipForm');
+  if (!box) return;
+  try {
+    const { config: c, zones_seen: zs } = await api('/api/admin/shipping_config');
+    const zoneRows = zs.length ? zs.map(z => `<div class="fl-row" style="align-items:flex-start;">
+        <span class="fl-name"><b>Зона ${escCat(z.zone)}</b><br><span class="muted">${z.count} пунктов${z.cities.length ? ' · ' + escCat(z.cities.join(', ')) : ''}</span></span>
+        <input type="number" min="0" step="0.01" inputmode="decimal" data-zone="${escCat(z.zone)}" placeholder="₽" value="${c.zones[z.zone] ?? ''}"></div>`).join('')
+      : '<div class="muted">Зон пока нет: сначала нажмите «Загрузить пункты 5Post». Если зоны так и не появились, 5Post не отдаёт их в данных пунктов — напишите мне.</div>';
+    box.innerHTML = `
+      <label>Цена XS по тарифным зонам, ₽ (из вашего кабинета)</label>${zoneRows}
+      <label>Цена для зон, которых нет в таблице, ₽ (пусто — «рассчитает менеджер»)</label>
+      <input type="number" min="0" step="0.01" id="shDefault" value="${c.default_price ?? ''}">
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+        <div><label>Бесплатно, если дешевле, ₽</label><input type="number" min="0" id="shFreeBelow" value="${c.free_below}"></div>
+        <div><label>Страховка включена до, ₽</label><input type="number" min="0" id="shFreeValue" value="${c.free_value}"></div>
+        <div><label>Шаг сверх этого, ₽</label><input type="number" min="1" id="shStepValue" value="${c.step_value}"></div>
+        <div><label>Доплата за шаг, ₽</label><input type="number" min="0" id="shStepPrice" value="${c.step_price}"></div>
+      </div>
+      <button class="btn" id="shSave" style="width:100%;margin-top:12px;">Сохранить</button>`;
+    document.getElementById('shSave').onclick = async () => {
+      const zones = {};
+      box.querySelectorAll('input[data-zone]').forEach(i => { if (i.value !== '') zones[i.dataset.zone] = i.value; });
+      const body = { zones, default_price: document.getElementById('shDefault').value,
+        free_below: document.getElementById('shFreeBelow').value, free_value: document.getElementById('shFreeValue').value,
+        step_value: document.getElementById('shStepValue').value, step_price: document.getElementById('shStepPrice').value };
+      try { await api('/api/admin/shipping_config', { method:'PUT', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify(body) }); showToast('Сохранено'); }
+      catch(e){ showToast(e.message); }
+    };
+  } catch(e){ box.innerHTML = `<div class="muted">${escCat(e.message)}</div>`; }
+}
+
+let fpTimer = null;
+async function refreshFpStatus(){
+  const info = document.getElementById('fpInfo'), btn = document.getElementById('fpSyncBtn');
+  if (!info || !btn) return;
+  try {
+    const st = await api('/api/admin/fivepost/status');
+    if (!st.configured){
+      info.textContent = 'Ключ не подключён: добавьте переменную FIVEPOST_API_KEY на сервере (Render → Environment) и перезапустите сервис.';
+      btn.disabled = true;
+    } else if (st.state === 'running'){
+      info.textContent = 'Идёт загрузка пунктов… это занимает до минуты.';
+      btn.disabled = true;
+      clearTimeout(fpTimer); fpTimer = setTimeout(refreshFpStatus, 2500);
+    } else {
+      const when = st.fetched_at ? new Date(st.fetched_at).toLocaleString('ru-RU') : null;
+      info.textContent = (st.count ? `Загружено пунктов: ${st.count}` + (when ? ` · обновлено ${when}` : '') : 'Пункты ещё не загружались.')
+        + (st.state === 'error' ? `\nОшибка: ${st.error}` : '');
+      info.style.whiteSpace = 'pre-wrap';
+      btn.disabled = false;
+    }
+  } catch(e){ info.textContent = e.message; }
+}
+document.addEventListener('click', async e => {
+  if (e.target.id !== 'fpSyncBtn') return;
+  e.target.disabled = true;
+  try { await api('/api/admin/fivepost/sync', { method:'POST' }); } catch(err){ showToast(err.message); }
+  refreshFpStatus();
+  loadShipForm();
+});
+
+// геокодер OpenStreetMap (Nominatim) — вызывается из браузера админа
+async function geocodeAddress(q){
+  const r = await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&accept-language=ru&countrycodes=ru&q=' + encodeURIComponent(q));
+  if (!r.ok) throw new Error('Геокодер недоступен, попробуйте позже');
+  const j = await r.json();
+  if (!j.length) return null;
+  return { lat: Number(j[0].lat), lng: Number(j[0].lon), label: j[0].display_name };
+}
+
+function openPointModal(id){
+  editingPointId = id;
+  const p = id ? points.find(x => x.id === id) : null;
+  document.getElementById('ppModalTitle').textContent = p ? 'Изменить пункт' : 'Новый пункт выдачи';
+  document.getElementById('ppService').value = p ? p.service : 'fivepost';
+  document.getElementById('ppName').value = p ? p.name : '';
+  document.getElementById('ppAddress').value = p ? p.address : '';
+  document.getElementById('ppLat').value = p ? p.lat : '';
+  document.getElementById('ppLng').value = p ? p.lng : '';
+  document.getElementById('ppFindInfo').textContent = '';
+  document.getElementById('ppError').textContent = '';
+  document.getElementById('ppOverlay').classList.add('open');
+}
+function closePointModal(){ document.getElementById('ppOverlay').classList.remove('open'); }
+document.getElementById('ppCancelBtn').onclick = closePointModal;
+document.getElementById('ppOverlay').addEventListener('click', e => { if (e.target.id === 'ppOverlay') closePointModal(); });
+
+document.getElementById('ppFindBtn').onclick = async () => {
+  const addr = document.getElementById('ppAddress').value.trim();
+  const info = document.getElementById('ppFindInfo');
+  if (addr.length < 5){ info.textContent = 'Сначала введите адрес'; return; }
+  info.textContent = 'Ищу…';
+  try {
+    const g = await geocodeAddress(addr);
+    if (!g){ info.textContent = 'Адрес не найден — уточните его или введите координаты вручную'; return; }
+    document.getElementById('ppLat').value = g.lat.toFixed(6);
+    document.getElementById('ppLng').value = g.lng.toFixed(6);
+    info.textContent = 'Найдено: ' + g.label;
+  } catch(e){ info.textContent = e.message; }
+};
+
+document.getElementById('ppSaveBtn').onclick = async () => {
+  const body = {
+    service: document.getElementById('ppService').value,
+    name: document.getElementById('ppName').value.trim(),
+    address: document.getElementById('ppAddress').value.trim(),
+    lat: document.getElementById('ppLat').value.trim().replace(',', '.'),
+    lng: document.getElementById('ppLng').value.trim().replace(',', '.'),
+  };
+  const btn = document.getElementById('ppSaveBtn');
+  btn.disabled = true;
+  try {
+    await api(editingPointId ? `/api/admin/pickup_points/${editingPointId}` : '/api/admin/pickup_points',
+      { method: editingPointId ? 'PUT' : 'POST', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify(body) });
+    showToast(editingPointId ? 'Пункт обновлён' : 'Пункт добавлен');
+    closePointModal();
+    await loadPoints();
+  } catch(e){ document.getElementById('ppError').textContent = e.message; }
+  finally { btn.disabled = false; }
+};
+
+function openImportModal(){
+  document.getElementById('ppImportInfo').textContent = '';
+  document.getElementById('ppImportError').textContent = '';
+  document.getElementById('ppImportOverlay').classList.add('open');
+}
+document.getElementById('ppImportCancel').onclick = () => document.getElementById('ppImportOverlay').classList.remove('open');
+document.getElementById('ppImportGo').onclick = async () => {
+  const info = document.getElementById('ppImportInfo'), err = document.getElementById('ppImportError');
+  err.textContent = '';
+  const lines = document.getElementById('ppImportText').value.split('\n').map(l => l.trim()).filter(Boolean);
+  if (!lines.length){ err.textContent = 'Вставьте список пунктов'; return; }
+  const btn = document.getElementById('ppImportGo');
+  btn.disabled = true;
+  const ok = [], bad = [];
+  for (let i = 0; i < lines.length; i++){
+    const [svc, name, ...rest] = lines[i].split(';').map(x => x.trim());
+    const address = rest.join(', ');
+    const service = /cdek|сдэк|сдек/i.test(svc || '') ? 'cdek' : (/5|пост|post/i.test(svc || '') ? 'fivepost' : '');
+    info.textContent = `Определяю координаты: ${i + 1} из ${lines.length}…`;
+    if (!service || !name || !address){ bad.push(lines[i]); continue; }
+    try {
+      const g = await geocodeAddress(address);
+      if (g) ok.push({ service, name, address, lat: g.lat, lng: g.lng }); else bad.push(lines[i]);
+    } catch(e){ bad.push(lines[i]); }
+    await new Promise(r => setTimeout(r, 1100));     // лимит Nominatim — 1 запрос в секунду
+  }
+  try {
+    if (ok.length) await api('/api/admin/pickup_points', { method:'POST', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify({ points: ok }) });
+    info.textContent = `Добавлено: ${ok.length}.` + (bad.length ? ` Не удалось определить: ${bad.length}.` : '');
+    document.getElementById('ppImportText').value = bad.join('\n');       // в поле остаются только проблемные строки
+    await loadPoints();
+  } catch(e){ err.textContent = e.message; }
+  finally { btn.disabled = false; }
+};
+
 async function loadCategories(){
   categories = await api('/api/admin/categories');
   if (currentTab === 'categories') renderCategories();
@@ -1960,12 +2216,16 @@ function renderCategories(){
   const rows = catFlat(null).map(({cat, depth}) => {
     const kind = depth === 0 ? '' : (depth === 1 ? 'бренд / подкатегория' : 'уровень ' + (depth + 1));
     const hasKids = catChildren(cat.id).length > 0;
+    const sibs = catChildren(cat.parent_id);
+    const isFirst = sibs[0] && sibs[0].id === cat.id, isLast = sibs.length && sibs[sibs.length - 1].id === cat.id;
     return `
     <div class="cat-row" style="padding-left:${12 + depth * 22}px">
       <span class="cat-ico">${depth === 0 ? '📦' : '▫️'}</span>
       <div class="cat-name">${escCat(cat.name)}${kind ? `<small>${kind}</small>` : ''}</div>
       <div class="cat-count">${cat.products} тов.</div>
       <div class="cat-btns">
+        <button class="cat-btn" data-cat-up="${cat.id}" title="Выше" ${isFirst ? 'disabled' : ''}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
+        <button class="cat-btn" data-cat-down="${cat.id}" title="Ниже" ${isLast ? 'disabled' : ''}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M6 13l6 6 6-6"/></svg></button>
         <button class="cat-btn" data-cat-add="${cat.id}" title="Добавить внутрь"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg></button>
         <button class="cat-btn" data-cat-edit="${cat.id}" title="Изменить"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>
         <button class="cat-btn del" data-cat-del="${cat.id}" title="${hasKids ? 'Сначала уберите вложенные категории' : (cat.products ? 'В категории есть товары' : 'Удалить')}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 7h16"/><path d="M6 7l1 13a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-13"/><path d="M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3"/></svg></button>
@@ -1974,6 +2234,14 @@ function renderCategories(){
   }).join('');
   list.innerHTML = `<div class="cat-tree">${rows}</div>
     <div class="muted" style="margin-top:12px;line-height:1.6;">«+» в строке — добавить категорию внутрь неё (например, модель внутри бренда). Товары-цвета создаются во вкладке «Товары» и привязываются к самой глубокой категории.</div>`;
+  const moveCat = async (id, dir) => {
+    try {
+      categories = await api(`/api/admin/categories/${id}/move`, { method:'POST', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify({ dir }) });
+      renderCategories();
+    } catch(e){ showToast(e.message); }
+  };
+  list.querySelectorAll('[data-cat-up]').forEach(b => b.onclick = () => moveCat(Number(b.dataset.catUp), -1));
+  list.querySelectorAll('[data-cat-down]').forEach(b => b.onclick = () => moveCat(Number(b.dataset.catDown), 1));
   list.querySelectorAll('[data-cat-add]').forEach(b => b.onclick = () => openCatModal(null, Number(b.dataset.catAdd)));
   list.querySelectorAll('[data-cat-edit]').forEach(b => b.onclick = () => openCatModal(Number(b.dataset.catEdit), null));
   list.querySelectorAll('[data-cat-del]').forEach(b => b.onclick = () => deleteCategory(Number(b.dataset.catDel)));

@@ -94,7 +94,7 @@ def _env_float(name, default):
         return float(default)
 
 POINT_VALUE = _env_float("POINT_VALUE_RUB", 0.5)             # 1 балл = 0,5 ₽
-CASHBACK_PERCENT = _env_float("CASHBACK_PERCENT", 5)        # % кешбэка от суммы заказа
+CASHBACK_PERCENT = _env_float("CASHBACK_PERCENT", 5)        # % кешбэка от суммы, оплаченной рублями
 MAX_POINTS_PERCENT = _env_float("MAX_POINTS_PERCENT", 30)   # макс. доля суммы заказа, которую можно оплатить баллами
 
 ALLOWED_IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
@@ -189,6 +189,11 @@ class Promo(_DocMixin, Base):
 class Category(_DocMixin, Base):
     """Дерево категорий: {id, name, parent_id}. Вложенность любой глубины."""
     __tablename__ = "categories"
+
+
+class PickupPoint(_DocMixin, Base):
+    """Пункты выдачи для карты: {id, service: fivepost|cdek, name, address, lat, lng}."""
+    __tablename__ = "pickup_points"
 
 
 class StoredImage(Base):
@@ -679,6 +684,14 @@ def save_categories(items):
     _save_docs(Category, items)
 
 
+def load_pickup_points():
+    return _load_docs(PickupPoint)
+
+
+def save_pickup_points(items):
+    _save_docs(PickupPoint, items)
+
+
 def product_path(p):
     """Полный путь товара по категориям: [категория, бренд, модель, ...]."""
     path = p.get("path")
@@ -696,6 +709,28 @@ def apply_path(p, path):
     p["path"] = path
     p["category"] = path[0] if path else ""
     p["subcategory"] = path[1] if len(path) > 1 else ""
+
+
+def cat_sort_key(c):
+    """Порядок среди «соседей»: сначала по ручной позиции pos, затем по id."""
+    pos = c.get("pos")
+    return (pos if isinstance(pos, int) else 10 ** 9, c["id"])
+
+
+def cat_order_paths(cats):
+    """Все пути категорий в порядке, заданном в админке (обход дерева в глубину)."""
+    by_parent = {}
+    for c in cats:
+        by_parent.setdefault(c.get("parent_id"), []).append(c)
+    out = []
+
+    def walk(pid, prefix):
+        for c in sorted(by_parent.get(pid, []), key=cat_sort_key):
+            path = prefix + [c["name"]]
+            out.append(path)
+            walk(c["id"], path)
+    walk(None, [])
+    return out
 
 
 def cat_names_path(cats_by_id, cid):
@@ -1744,7 +1779,9 @@ def on_broadcast_callback(call: types.CallbackQuery):
 
 @bot.message_handler(func=lambda m: True, content_types=["text"])
 def fallback(message: types.Message):
-    cmd_start(message)
+    # На произвольный текст бот не отвечает (стартовое сообщение только по /start),
+    # но пользователя запоминаем для рассылки.
+    track_user(message.from_user)
 
 
 # --- Flask routes --------------------------------------------------------
@@ -1799,7 +1836,7 @@ def max_points_for(goods_total):
 
 
 def cashback_points(paid_rub):
-    """Кешбэк в баллах: round(сумма_заказа * 5%) — число баллов равно 5% от суммы, округление «half up»."""
+    """Кешбэк: CASHBACK_PERCENT % от суммы заказа, выраженные в БАЛЛАХ (2649 ₽ -> 132 балла), округление «half up»."""
     return int(math.floor(paid_rub * CASHBACK_PERCENT / 100 + 0.5 + 1e-9))
 
 
@@ -1834,6 +1871,9 @@ def parse_delivery(raw):
         if len(address) < 5:
             return None, "Укажите город и адрес пункта выдачи"
         d["address"] = address[:300]
+        ppid = str(raw.get("pickup_point_id") or "").strip()
+        if re.fullmatch(r"[0-9A-Fa-f-]{8,64}", ppid):        # id пункта из API 5Post — нужен менеджеру для заказа
+            d["pickup_point_id"] = ppid
         return d, None          # отправка: время не выбирается, стоимость уточнит менеджер
     else:
         address = (raw.get("address") or "").strip()
@@ -1859,7 +1899,12 @@ def delivery_text(d):
     if not isinstance(d, dict) or not d:
         return ""
     if d.get("mode") in SHIPPING_MODES:
-        return f"📦 {SHIPPING_MODES[d['mode']]}: {d.get('address') or '—'}\n💬 Стоимость доставки рассчитать и сообщить клиенту"
+        pp = f"\n🆔 ID пункта: {d['pickup_point_id']}" if d.get("pickup_point_id") else ""
+        if d.get("shipping_price") is not None:
+            cost = f"💰 Доставка (расчёт сайта): {fmt_price(d['shipping_price']) if d['shipping_price'] else 'бесплатно'}"
+        else:
+            cost = "💬 Стоимость доставки рассчитать и сообщить клиенту"
+        return f"📦 {SHIPPING_MODES[d['mode']]}: {d.get('address') or '—'}{pp}\n{cost}"
     if d.get("mode") == "delivery":
         fee_txt = fmt_price(d["fee"]) if d.get("fee") else "бесплатно"
         line = f"🚚 Личная доставка ({fee_txt}): {d.get('address') or '—'}"
@@ -1905,6 +1950,10 @@ def create_order():
         abort(400, description=delivery_err)
 
     subtotal = sum(int(i.get("price") or 0) * int(i.get("qty") or 1) for i in items)
+    if delivery.get("mode") == "fivepost" and delivery.get("pickup_point_id"):
+        q = fp_quote(delivery["pickup_point_id"], subtotal)          # заявленная стоимость = сумма товаров
+        if q.get("known"):
+            delivery["shipping_price"] = q["price"]
 
     tg_user = data.get("tg_user") or {}
     try:
@@ -1947,7 +1996,7 @@ def create_order():
 
     points_discount = round(points_to_spend * POINT_VALUE, 2)      # скидка в рублях = баллы * 0,5
     total = round(goods_total - points_discount + delivery["fee"], 2)   # к оплате рублями
-    cashback = cashback_points(goods_total) if customer_chat_id else 0  # 5% от суммы заказа (товары после промокода)
+    cashback = cashback_points(total) if customer_chat_id else 0       # баллы за оплаченные рубли
 
     # остатки только проверяем: списание — после того, как админ нажмёт «Принять»
     stock_err = check_stock(items)
@@ -2383,7 +2432,8 @@ def public_menu():
             o["paths"] = [cat_names_path(by_id, i) for i in o.pop("cat_ids", []) if i in by_id]
         items.append(o)
     resp = jsonify({"title": cfg.get("title"), "all_label": cfg.get("all_label"),
-                    "show_points": cfg.get("show_points", True), "items": items})
+                    "show_points": cfg.get("show_points", True), "items": items,
+                    "cat_order": cat_order_paths(load_categories())})
     resp.headers["Cache-Control"] = "public, max-age=30"
     return resp
 
@@ -2417,6 +2467,397 @@ def admin_save_menu():
     return admin_get_menu()
 
 
+# --- Пункты выдачи на карте ---------------------------------------------------
+PP_SERVICES = ("fivepost", "cdek")
+
+
+def _pp_clean(data, existing=None):
+    """Проверяет данные пункта. Возвращает (пункт, ошибка)."""
+    data = data if isinstance(data, dict) else {}
+    src = dict(existing or {})
+    src.update({k: data[k] for k in ("service", "name", "address", "lat", "lng") if k in data})
+    service = str(src.get("service") or "").strip()
+    name = str(src.get("name") or "").strip()[:120]
+    address = str(src.get("address") or "").strip()[:250]
+    if service not in PP_SERVICES:
+        return None, "Выберите службу доставки"
+    if not name:
+        return None, "Введите название пункта"
+    if len(address) < 5:
+        return None, "Введите адрес пункта"
+    try:
+        lat, lng = float(src.get("lat")), float(src.get("lng"))
+    except (TypeError, ValueError):
+        return None, "Укажите координаты (нажмите «Найти на карте»)"
+    if not (-90 <= lat <= 90 and -180 <= lng <= 180):
+        return None, "Некорректные координаты"
+    return {"service": service, "name": name, "address": address,
+            "lat": round(lat, 6), "lng": round(lng, 6)}, None
+
+
+# --- 5Post: пункты выдачи из API ------------------------------------------------
+# Ключ лежит ТОЛЬКО в переменных окружения сервера (Render → Environment), в код и в чат его не вставляем.
+import time
+import urllib.request
+import urllib.parse
+import urllib.error
+
+FIVEPOST_API_KEY = (os.environ.get("FIVEPOST_API_KEY") or "").strip()
+FIVEPOST_API_URL = (os.environ.get("FIVEPOST_API_URL") or "https://api-omni.x5.ru").strip().rstrip("/")
+FP_META_KEY = "fivepost_points_v1"
+FP_STATE = {"state": "idle", "error": None}           # idle | running | error
+FP_CACHE = {"loaded": False, "points": [], "fetched_at": None, "idx": None}   # points: [id, name, address, lat, lng]
+FP_LOCK = threading.Lock()
+_FP_JWT = {"token": None, "exp": 0.0}
+
+
+def _fp_http(method, url, data=None, headers=None, timeout=40):
+    req = urllib.request.Request(url, data=data, method=method, headers=headers or {})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+
+
+def fp_get_jwt(force=False):
+    """JWT по api-key (живёт 1 час, держим в памяти ~50 минут)."""
+    if not force and _FP_JWT["token"] and time.time() < _FP_JWT["exp"]:
+        return _FP_JWT["token"]
+    url = f"{FIVEPOST_API_URL}/jwt-generate-claims/rs256/1?apikey={urllib.parse.quote(FIVEPOST_API_KEY)}"
+    body = urllib.parse.urlencode({"subject": "OpenAPI", "audience": "A122019!"}).encode()
+    status, raw = _fp_http("POST", url, body, {"Content-Type": "application/x-www-form-urlencoded"})
+    token = None
+    try:
+        token = (json.loads(raw.decode("utf-8", "replace")) or {}).get("jwt")
+    except ValueError:
+        pass
+    if status != 200 or not token:
+        snippet = raw.decode("utf-8", "replace")[:200].replace(FIVEPOST_API_KEY, "***")
+        raise RuntimeError(f"Не удалось получить токен 5Post (HTTP {status}): {snippet}")
+    _FP_JWT["token"], _FP_JWT["exp"] = token, time.time() + 50 * 60
+    return token
+
+
+def fp_parse_point(it):
+    if not isinstance(it, dict) or it.get("extStatus") not in (None, "ACTIVE"):
+        return None
+    a = it.get("address") or {}
+    try:
+        lat, lng = float(a.get("lat")), float(a.get("lng"))
+    except (TypeError, ValueError):
+        return None
+    if not lat or not lng or not it.get("id"):
+        return None
+    addr = str(it.get("fullAddress") or "").strip()
+    if not addr:
+        addr = ", ".join(x for x in (a.get("city"), a.get("street"), a.get("house")) if x)
+    kind = "Постамат 5Post" if it.get("type") == "POSTAMAT" else "Пункт выдачи 5Post"
+    m = re.search(r"«([^»]+)»", str(it.get("additional") or ""))
+    store = m.group(1) if m else ""
+    name = f"{kind} ({store})" if store else kind
+    zone = None
+    for r in (it.get("rate") or []):                     # тарифная зона пункта
+        if isinstance(r, dict) and r.get("zone") is not None:
+            zone = str(r["zone"])
+            break
+    city = str(a.get("city") or "").strip()
+    return [str(it["id"]), name[:120], addr[:200], round(lat, 6), round(lng, 6), zone, city[:60]]
+
+
+def fp_fetch_all():
+    token = fp_get_jwt()
+    out, page, total_pages, retried = [], 0, 1, False
+    while page < total_pages and page < 200:
+        body = json.dumps({"pageSize": 1000, "pageNumber": page}).encode()
+        status, raw = _fp_http("POST", f"{FIVEPOST_API_URL}/api/v1/pickuppoints/query", body,
+                               {"Content-Type": "application/json", "Authorization": f"Bearer {token}"}, timeout=60)
+        if status == 401 and not retried:           # токен мог устареть
+            token, retried = fp_get_jwt(force=True), True
+            continue
+        if status != 200:
+            raise RuntimeError(f"5Post вернул HTTP {status}: {raw.decode('utf-8', 'replace')[:200]}")
+        j = json.loads(raw.decode("utf-8"))
+        total_pages = int(j.get("totalPages") or 1)
+        for it in j.get("content") or []:
+            p = fp_parse_point(it)
+            if p:
+                out.append(p)
+        page += 1
+    return out
+
+
+def fp_load_cache():
+    if FP_CACHE["loaded"]:
+        return
+    try:
+        with DocSession() as db:
+            row = db.get(Meta, FP_META_KEY)
+            raw = row.value if row else None
+        if raw:
+            j = json.loads(raw)
+            FP_CACHE["points"] = j.get("points") or []
+            FP_CACHE["fetched_at"] = j.get("fetched_at")
+    except Exception:
+        log.exception("Не удалось прочитать пункты 5Post из базы")
+    FP_CACHE["loaded"] = True
+
+
+def fp_sync_worker():
+    try:
+        pts = fp_fetch_all()
+        if not pts:
+            raise RuntimeError("5Post вернул пустой список пунктов")
+        stamp = datetime.now(timezone.utc).isoformat()
+        with DocSession() as db:
+            val = json.dumps({"fetched_at": stamp, "points": pts}, ensure_ascii=False, separators=(",", ":"))
+            row = db.get(Meta, FP_META_KEY)
+            if row:
+                row.value = val
+            else:
+                db.add(Meta(key=FP_META_KEY, value=val))
+            db.commit()
+        FP_CACHE.update(points=pts, fetched_at=stamp, loaded=True, idx=None)
+        FP_STATE.update(state="idle", error=None)
+    except Exception as e:
+        log.exception("Синхронизация пунктов 5Post не удалась")
+        FP_STATE.update(state="error", error=str(e)[:300])
+
+
+def fp_status():
+    fp_load_cache()
+    return {"configured": bool(FIVEPOST_API_KEY), "state": FP_STATE["state"], "error": FP_STATE["error"],
+            "count": len(FP_CACHE["points"]), "fetched_at": FP_CACHE["fetched_at"]}
+
+
+@app.route("/api/admin/fivepost/status", methods=["GET"])
+def admin_fivepost_status():
+    require_admin()
+    return jsonify(fp_status())
+
+
+@app.route("/api/admin/fivepost/sync", methods=["POST"])
+def admin_fivepost_sync():
+    """Запускает загрузку пунктов 5Post в фоне (их десятки тысяч — за один запрос не уложиться)."""
+    require_admin()
+    if not FIVEPOST_API_KEY:
+        return jsonify({"error": "На сервере не задан FIVEPOST_API_KEY (Render → Environment)"}), 400
+    with FP_LOCK:
+        if FP_STATE["state"] != "running":
+            FP_STATE.update(state="running", error=None)
+            threading.Thread(target=fp_sync_worker, daemon=True).start()
+    return jsonify(fp_status())
+
+
+# --- Стоимость доставки 5Post (отправка физлицом, предоплата, посылка XS) ---------------
+SHIP_CFG_KEY = "ship_cfg_v1"
+SHIP_CFG_DEFAULT = {
+    "free_below": 100,       # если итоговая цена доставки меньше этой суммы — считаем доставку бесплатной
+    "free_value": 2000,      # заявленная стоимость до этой суммы на цену не влияет (страховка входит в тариф)
+    "step_value": 1000,      # дальше за каждую (начатую) тысячу...
+    "step_price": 10,        # ...добавляем столько рублей
+    "default_price": None,   # цена для зон, которых нет в таблице (None — «рассчитает менеджер»)
+    "zones": {},             # {"номер зоны": цена XS в рублях}
+}
+
+
+def load_ship_cfg():
+    cfg = dict(SHIP_CFG_DEFAULT)
+    try:
+        with DocSession() as db:
+            row = db.get(Meta, SHIP_CFG_KEY)
+            raw = row.value if row else None
+        if raw:
+            j = json.loads(raw)
+            if isinstance(j, dict):
+                cfg.update({k: j[k] for k in SHIP_CFG_DEFAULT if k in j})
+    except Exception:
+        log.exception("Не удалось прочитать настройки доставки")
+    return cfg
+
+
+def _num(v, default=None, minimum=0.0):
+    try:
+        x = float(str(v).replace(",", ".").strip())
+    except (TypeError, ValueError):
+        return default
+    return x if x >= minimum else default
+
+
+def sanitize_ship_cfg(raw):
+    raw = raw if isinstance(raw, dict) else {}
+    cfg = dict(SHIP_CFG_DEFAULT)
+    cfg["free_below"] = _num(raw.get("free_below"), SHIP_CFG_DEFAULT["free_below"])
+    cfg["free_value"] = _num(raw.get("free_value"), SHIP_CFG_DEFAULT["free_value"])
+    cfg["step_value"] = _num(raw.get("step_value"), SHIP_CFG_DEFAULT["step_value"], minimum=1.0)
+    cfg["step_price"] = _num(raw.get("step_price"), SHIP_CFG_DEFAULT["step_price"])
+    cfg["default_price"] = _num(raw.get("default_price"), None)
+    zones = {}
+    for k, v in (raw.get("zones") or {}).items():
+        price = _num(v, None)
+        if price is not None and re.fullmatch(r"[\w.-]{1,20}", str(k)):
+            zones[str(k)] = price
+    cfg["zones"] = zones
+    return cfg
+
+
+def fp_point_by_id(pid):
+    fp_load_cache()
+    if FP_CACHE.get("idx") is None:
+        FP_CACHE["idx"] = {p[0]: p for p in FP_CACHE["points"]}
+    return FP_CACHE["idx"].get(str(pid))
+
+
+def fp_quote(point_id, value):
+    """Цена доставки в пункт 5Post: тариф зоны + доплата за заявленную стоимость выше free_value."""
+    p = fp_point_by_id(point_id)
+    if not p or len(p) < 6 or p[5] is None:
+        return {"known": False}
+    cfg = load_ship_cfg()
+    base = cfg["zones"].get(str(p[5]), cfg["default_price"])
+    if base is None:
+        return {"known": False}
+    value = max(0.0, float(value or 0))
+    extra = 0.0
+    if value > cfg["free_value"]:
+        extra = math.ceil((value - cfg["free_value"]) / cfg["step_value"]) * cfg["step_price"]
+    price = base + extra
+    if price < cfg["free_below"]:
+        return {"known": True, "free": True, "price": 0}
+    return {"known": True, "free": False, "price": int(math.ceil(price))}
+
+
+@app.route("/api/shipping_quote", methods=["GET"])
+def public_shipping_quote():
+    value = _num(request.args.get("value"), 0.0)
+    return jsonify(fp_quote(request.args.get("point_id", ""), value))
+
+
+@app.route("/api/admin/shipping_config", methods=["GET"])
+def admin_get_shipping_config():
+    require_admin()
+    fp_load_cache()
+    seen = {}
+    for p in FP_CACHE["points"]:
+        if len(p) > 5 and p[5] is not None:
+            z = seen.setdefault(p[5], {"zone": p[5], "count": 0, "cities": {}})
+            z["count"] += 1
+            if p[6:7] and p[6]:
+                z["cities"][p[6]] = z["cities"].get(p[6], 0) + 1
+    zones = []
+    for z in seen.values():
+        top = sorted(z["cities"].items(), key=lambda kv: -kv[1])[:6]
+        zones.append({"zone": z["zone"], "count": z["count"], "cities": [c for c, _ in top]})
+    zones.sort(key=lambda z: (len(z["zone"]), z["zone"]))
+    return jsonify({"config": load_ship_cfg(), "zones_seen": zones})
+
+
+@app.route("/api/admin/shipping_config", methods=["PUT"])
+def admin_put_shipping_config():
+    require_admin()
+    cfg = sanitize_ship_cfg(request.get_json(force=True, silent=True) or {})
+    with DocSession() as db:
+        val = json.dumps(cfg, ensure_ascii=False)
+        row = db.get(Meta, SHIP_CFG_KEY)
+        if row:
+            row.value = val
+        else:
+            db.add(Meta(key=SHIP_CFG_KEY, value=val))
+        db.commit()
+    return jsonify(cfg)
+
+
+PP_LIMIT = 400
+
+
+@app.route("/api/pickup_points", methods=["GET"])
+def public_pickup_points():
+    """Пункты для карты. С параметрами south/west/north/east отдаёт только видимую область
+    (не больше PP_LIMIT ближайших к центру)."""
+    service = request.args.get("service", "")
+    pts = [[f"m{p['id']}", p["name"], p["address"], p["lat"], p["lng"], p["service"]]
+           for p in load_pickup_points() if not service or p["service"] == service]
+    if service in ("", "fivepost") and request.args.get("south") is not None:
+        fp_load_cache()
+        pts += [p + ["fivepost"] for p in FP_CACHE["points"]]
+    total = len(pts)
+    truncated = False
+    try:
+        south, west = float(request.args["south"]), float(request.args["west"])
+        north, east = float(request.args["north"]), float(request.args["east"])
+    except (KeyError, ValueError):
+        south = None
+    if south is not None:
+        pts = [p for p in pts if south <= p[3] <= north and west <= p[4] <= east]
+        if len(pts) > PP_LIMIT:
+            cy, cx = (south + north) / 2, (west + east) / 2
+            pts.sort(key=lambda p: (p[3] - cy) ** 2 + (p[4] - cx) ** 2)
+            pts, truncated = pts[:PP_LIMIT], True
+    resp = jsonify({"total": total, "truncated": truncated,
+                    "points": [{"id": p[0], "name": p[1], "address": p[2], "lat": p[3], "lng": p[4], "service": p[5]}
+                               for p in pts]})
+    resp.headers["Cache-Control"] = "public, max-age=30"
+    return resp
+
+
+@app.route("/api/admin/pickup_points", methods=["GET"])
+@locked
+def admin_get_pickup_points():
+    require_admin()
+    return jsonify(sorted(load_pickup_points(), key=lambda p: (p.get("service", ""), p.get("name", "").casefold())))
+
+
+@app.route("/api/admin/pickup_points", methods=["POST"])
+@locked
+def admin_create_pickup_point():
+    require_admin()
+    data = request.get_json(force=True, silent=True) or {}
+    items = data.get("points") if isinstance(data.get("points"), list) else [data]     # одиночный пункт или список
+    pts = load_pickup_points()
+    next_id = max([p["id"] for p in pts], default=0) + 1
+    created = []
+    for raw in items[:500]:
+        clean, err = _pp_clean(raw)
+        if err:
+            return jsonify({"error": err}), 400
+        if any(p["service"] == clean["service"] and p["address"].casefold() == clean["address"].casefold() for p in pts):
+            continue                                     # дубль адреса у той же службы — пропускаем
+        clean["id"] = next_id
+        next_id += 1
+        pts.append(clean)
+        created.append(clean)
+    save_pickup_points(pts)
+    return jsonify(created[0] if len(items) == 1 and created else {"created": len(created)}), 201
+
+
+@app.route("/api/admin/pickup_points/<int:pid>", methods=["PUT"])
+@locked
+def admin_update_pickup_point(pid):
+    require_admin()
+    pts = load_pickup_points()
+    cur = next((p for p in pts if p["id"] == pid), None)
+    if not cur:
+        abort(404, description="Пункт не найден")
+    clean, err = _pp_clean(request.get_json(force=True, silent=True) or {}, existing=cur)
+    if err:
+        return jsonify({"error": err}), 400
+    cur.update(clean)
+    save_pickup_points(pts)
+    return jsonify(cur)
+
+
+@app.route("/api/admin/pickup_points/<int:pid>", methods=["DELETE"])
+@locked
+def admin_delete_pickup_point(pid):
+    require_admin()
+    pts = load_pickup_points()
+    if not any(p["id"] == pid for p in pts):
+        abort(404, description="Пункт не найден")
+    save_pickup_points([p for p in pts if p["id"] != pid])
+    return jsonify({"ok": True})
+
+
+
 @app.route("/api/admin/categories", methods=["GET"])
 @locked
 def admin_get_categories():
@@ -2428,9 +2869,31 @@ def admin_get_categories():
     for c in sorted(cats, key=lambda x: x["id"]):
         path = cat_names_path(by_id, c["id"])
         out.append({"id": c["id"], "name": c["name"], "parent_id": c.get("parent_id"),
-                    "depth": len(path) - 1,
+                    "pos": c.get("pos"), "depth": len(path) - 1,
                     "products": sum(1 for p in prods if _path_startswith(p["path"], path))})
     return jsonify(out)
+
+
+@app.route("/api/admin/categories/<int:cid>/move", methods=["POST"])
+@locked
+def admin_move_category(cid):
+    """Сдвигает категорию на одну позицию выше (dir=-1) или ниже (dir=1) среди «соседей»."""
+    require_admin()
+    data = request.get_json(force=True, silent=True) or {}
+    step = -1 if data.get("dir") in (-1, "-1", "up") else 1
+    cats = sync_categories_with_products()
+    cat = next((c for c in cats if c["id"] == cid), None)
+    if not cat:
+        abort(404, description="Категория не найдена")
+    sibs = sorted((c for c in cats if c.get("parent_id") == cat.get("parent_id")), key=cat_sort_key)
+    i = next(k for k, c in enumerate(sibs) if c["id"] == cid)
+    j = i + step
+    if 0 <= j < len(sibs):
+        sibs[i], sibs[j] = sibs[j], sibs[i]
+    for k, c in enumerate(sibs):          # фиксируем порядок всех «соседей»
+        c["pos"] = k
+    save_categories(cats)
+    return admin_get_categories()
 
 
 def _check_cat_input(cats, name, parent_id, self_id=None):

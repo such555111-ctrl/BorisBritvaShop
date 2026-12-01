@@ -16,6 +16,8 @@ services:
         sync: false
       - key: DATABASE_URL
         sync: false
+      - key: FIVEPOST_API_KEY
+        sync: false
       - key: SHOP_CONTACT
         value: britvaboris1
     # Данные и фото хранятся в Neon (DATABASE_URL) — Persistent Disk не нужен.
