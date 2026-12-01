@@ -3134,11 +3134,7 @@ function renderCheckoutOpts(){
   const isShip = coState.mode === 'fivepost' || coState.mode === 'cdek';
   document.getElementById('coShipBox').style.display = isShip ? '' : 'none';
   document.getElementById('coPayPre').textContent = 'скидка ' + PREPAY_PCT + '%';
-  document.querySelectorAll('#coCdekType .seg-btn').forEach(b => b.onclick = () => {
-  if (coState.cdekType === b.dataset.ctype) return;
-  coState.cdekType = b.dataset.ctype; coShipReset(); coState.cdekType = 'pvz'; PM.shown = ''; renderCheckoutOpts();
-});
-document.querySelectorAll('#coPay .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.pay === coState.pay));
+  document.querySelectorAll('#coPay .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.pay === coState.pay));
   { const qt = shipQuoteText(), q = coState.quote;
     const dlv = qt ? 'Доставка: ' + qt + (q && coState.mode === 'fivepost' && q.fee !== q.price ? ' (скидка ' + fmt(SHIP_DISCOUNT) + ' уже учтена)' : '') + (q && q.days_max ? ' · срок ' + (q.days_min && q.days_min !== q.days_max ? q.days_min + '–' : '') + q.days_max + ' дн.' : '') : (coIsCourier() ? 'Стоимость доставки рассчитается после ввода адреса' : 'Стоимость доставки рассчитается после выбора пункта');
     document.getElementById('coShipHint').textContent = (coState.pay === 'prepay' ? 'Скидка ' + PREPAY_PCT + '% на товар. ' : 'Скидки на товар нет. ') + dlv; }
@@ -3154,6 +3150,11 @@ document.querySelectorAll('#coPay .seg-btn').forEach(b => b.classList.toggle('ac
   updateCheckoutSummary();
 }
 document.querySelectorAll('#coMode .seg-btn').forEach(b => b.onclick = () => { coState.mode = b.dataset.mode; renderCheckoutOpts(); });
+document.querySelectorAll('#coCdekType .seg-btn').forEach(b => b.onclick = () => {
+  if (coState.cdekType === b.dataset.ctype) return;
+  coState.cdekType = b.dataset.ctype;
+  coShipReset(); PM.shown = ''; renderCheckoutOpts();
+});
 document.querySelectorAll('#coPay .seg-btn').forEach(b => b.onclick = () => { coState.pay = b.dataset.pay; coState.quote = null; renderCheckoutOpts(); coRequote(); });
 document.querySelectorAll('#coWhen .seg-btn').forEach(b => b.onclick = () => { coState.when = b.dataset.when; renderCheckoutOpts(); });
 renderCheckoutOpts();
@@ -3289,7 +3290,7 @@ async function submitOrder(){
     document.getElementById('coName').value = '';
     document.getElementById('coPhone').value = '';
     document.getElementById('coComment').value = '';
-    addrEl.value = ''; shipEl.value = ''; coShipReset(); PM.shown = '';
+    addrEl.value = ''; shipEl.value = ''; coShipReset(); coState.cdekType = 'pvz'; PM.shown = '';
     coState.when = 'asap'; coState.mode = 'pickup'; renderCheckoutOpts();
     openSheet('successSheet');
     showToast('Заказ отправлен на обработку', 'success');
