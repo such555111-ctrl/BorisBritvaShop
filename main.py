@@ -1877,6 +1877,10 @@ def parse_delivery(raw):
             d["pickup_point_id"] = ppid
         elif mode == "cdek" and re.fullmatch(r"[A-Za-z0-9_-]{2,30}", ppid):    # код пункта из API СДЭК
             d["pickup_point_id"] = ppid
+        if mode == "cdek":
+            d["cdek_type"] = "courier" if raw.get("cdek_type") == "courier" else "pvz"
+            if d["cdek_type"] == "courier":
+                d.pop("pickup_point_id", None)
         pay = str(raw.get("payment") or "").strip()
         if pay not in ("prepay", "cod"):
             return None, "Выберите: предоплата или оплата при получении"
@@ -1909,13 +1913,14 @@ def delivery_text(d):
         pp = f"\n🆔 ID пункта: {d['pickup_point_id']}" if d.get("pickup_point_id") else ""
         if d.get("shipping_price") is not None:
             cost = f"💰 Доставка (расчёт сайта): {fmt_price(d['shipping_price']) if d['shipping_price'] else 'бесплатно'}"
-            if d["shipping_price"] and d.get("fee") is not None:
+            if d["shipping_price"] and d.get("fee") is not None and d["fee"] != d["shipping_price"]:
                 cost += f", клиент платит {fmt_price(d['fee']) if d['fee'] else '0 ₽'} (скидка на доставку {fmt_price(d['shipping_price'] - d['fee'])})"
         else:
             cost = "💬 Стоимость доставки рассчитать и сообщить клиенту"
         pay = ("\n💳 Предоплата (скидка на товар " + f"{PREPAY_DISCOUNT_PERCENT:g}%)") if d.get("payment") == "prepay" \
             else ("\n💵 Оплата при получении (без скидки)" if d.get("payment") == "cod" else "")
-        return f"📦 {SHIPPING_MODES[d['mode']]}: {d.get('address') or '—'}{pp}\n{cost}{pay}"
+        label = SHIPPING_MODES[d["mode"]] + (" (курьером до двери)" if d.get("cdek_type") == "courier" else "")
+        return f"📦 {label}: {d.get('address') or '—'}{pp}\n{cost}{pay}"
     if d.get("mode") == "delivery":
         fee_txt = fmt_price(d["fee"]) if d.get("fee") else "бесплатно"
         line = f"🚚 Личная доставка ({fee_txt}): {d.get('address') or '—'}"
@@ -1961,8 +1966,8 @@ def create_order():
         abort(400, description=delivery_err)
 
     subtotal = sum(int(i.get("price") or 0) * int(i.get("qty") or 1) for i in items)
-    if delivery.get("mode") in SHIPPING_MODES and delivery.get("pickup_point_id"):
-        q = ship_quote(delivery["mode"], delivery["pickup_point_id"], subtotal, delivery.get("payment"))
+    if delivery.get("mode") == "fivepost" and delivery.get("pickup_point_id"):
+        q = ship_quote("fivepost", delivery["pickup_point_id"], subtotal, delivery.get("payment"))
         if q.get("known"):
             delivery["shipping_price"] = q["price"]
             delivery["fee"] = ship_fee_after_discount(q["price"])     # клиент платит: расчёт − скидка на доставку
@@ -1986,6 +1991,12 @@ def create_order():
 
     # --- баллы: проверяем до любых списаний ---
     goods_total = subtotal - discount                       # сумма корзины с учётом промокода
+    if delivery["mode"] == "cdek":                          # цена СДЭК зависит от стоимости товара после промокода
+        q = ship_quote("cdek", delivery.get("pickup_point_id"), goods_total, delivery.get("payment"),
+                       delivery.get("cdek_type"), delivery.get("address"))
+        if q.get("known"):
+            delivery["shipping_price"] = q["price"]
+            delivery["fee"] = ship_client_fee("cdek", q["price"])
     if delivery["mode"] == "delivery":
         if goods_total < PERSONAL_DELIVERY_MIN:
             abort(400, description=f"Личная доставка доступна от {fmt_price(PERSONAL_DELIVERY_MIN)}")
@@ -2077,7 +2088,7 @@ def create_order():
             p = _by_id.get(int(i.get("id")))
         except (TypeError, ValueError):
             p = None
-        return " → ".join(x for x in (p.get("category"), p.get("subcategory")) if x) if p else ""
+        return " → ".join(product_path(p)) if p else ""      # полный путь: Поды → Geek Vape → Aegis hero 5
     admin_items_lines = "\n".join(
         f"· {i.get('name','—')} ({i.get('size') or '—'}) × {i.get('qty', 1)}"
         + (f"\n   📁 {_where(i)}" if _where(i) else "")
@@ -2751,9 +2762,10 @@ def fp_quote(point_id, value):
 def public_shipping_quote():
     value = _num(request.args.get("value"), 0.0)
     mode = "cdek" if request.args.get("mode") == "cdek" else "fivepost"
-    q = ship_quote(mode, request.args.get("point_id", ""), value, request.args.get("pay"))
+    q = ship_quote(mode, request.args.get("point_id", ""), value, request.args.get("pay"),
+                   request.args.get("kind", "pvz"), request.args.get("address", "")[:300])
     if q.get("known"):
-        q["fee"] = ship_fee_after_discount(q["price"])
+        q["fee"] = ship_client_fee(mode, q["price"])
     return jsonify(q)
 
 
@@ -2800,10 +2812,15 @@ def ship_fee_after_discount(price):
     return int(max(0, math.ceil(float(price)) - SHIP_DISCOUNT))
 
 
-def ship_quote(mode, point_id, value, pay=None):
+def ship_quote(mode, point_id, value, pay=None, kind="pvz", address=""):
     if mode == "cdek":
-        return cdek_quote(point_id, pay)
+        return cdek_tariff_quote(kind, point_id, address, value, pay)
     return fp_quote(point_id, value)
+
+
+def ship_client_fee(mode, price):
+    """Сколько доставки платит клиент. СДЭК: цена по сценарию уже итоговая; 5Post: минус скидка на доставку."""
+    return int(math.ceil(price)) if mode == "cdek" else ship_fee_after_discount(price)
 
 
 # --- СДЭК: пункты выдачи и расчёт доставки (API v2) ------------------------------------
@@ -2946,6 +2963,33 @@ def cdek_point_by_code(code):
     if CDEK_CACHE.get("idx") is None:
         CDEK_CACHE["idx"] = {p[0]: p for p in CDEK_CACHE["points"]}
     return CDEK_CACHE["idx"].get(str(code))
+
+
+CDEK_KAZAN_PVZ = _env_float("CDEK_KAZAN_PVZ", 94)               # доставка в ПВЗ по Казани, ₽
+CDEK_KAZAN_COURIER = _env_float("CDEK_KAZAN_COURIER", 335)      # курьером до квартиры по Казани, ₽
+CDEK_PCT_PREPAY = _env_float("CDEK_PCT_PREPAY", 0.07)           # % от стоимости товара: страховка (предоплата)
+CDEK_PCT_COD = _env_float("CDEK_PCT_COD", 3.07)                 # % от стоимости товара: страховка + комиссия (оплата при получении)
+
+
+def cdek_tariff_quote(kind, point_code, address, value, pay):
+    """Сценарии СДЭК по Казани: фикс (ПВЗ 94 ₽ / курьер 335 ₽) + процент от стоимости товара.
+    Другие города — known=False: цену считает менеджер."""
+    kind = "courier" if kind == "courier" else "pvz"
+    in_kazan = False
+    if kind == "pvz":
+        p = cdek_point_by_code(point_code) if point_code else None
+        if p:
+            in_kazan = (p[5] == CDEK_FROM_CODE)
+        else:
+            in_kazan = "казан" in str(address or "").lower()
+    else:
+        in_kazan = "казан" in str(address or "").lower()
+    if not in_kazan:
+        return {"known": False}
+    pct = CDEK_PCT_PREPAY if pay == "prepay" else CDEK_PCT_COD
+    base = CDEK_KAZAN_COURIER if kind == "courier" else CDEK_KAZAN_PVZ
+    price = int(math.ceil(base + max(0.0, float(value or 0)) * pct / 100.0))
+    return {"known": True, "free": False, "price": price}
 
 
 def cdek_quote(code, pay=None):

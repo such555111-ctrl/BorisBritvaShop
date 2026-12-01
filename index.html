@@ -1603,6 +1603,10 @@
       <div id="coFreeHint" style="display:none;margin-top:8px;font-size:12.5px;font-weight:600;color:var(--accent-soft);"></div>
     </div>
     <div class="co-box" id="coShipBox" style="display:none;">
+      <div class="seg" id="coCdekType" style="display:none;margin-top:14px;">
+        <button type="button" class="seg-btn active" data-ctype="pvz">В пункт выдачи</button>
+        <button type="button" class="seg-btn" data-ctype="courier">Курьером до двери</button>
+      </div>
       <div class="label" style="margin-top:14px;" id="coShipLabel">Выберите пункт выдачи</div>
       <div class="pm-inline" id="pmInline">
         <div class="pm-bar"><input id="pmSearch" type="search" placeholder="Город или адрес" enterkeyhint="search"><button id="pmFind" type="button">Найти</button><button class="pm-me" id="pmMe" type="button">📍</button></div>
@@ -1830,10 +1834,18 @@ async function pmSearch(){
   } catch(e){ showToast('Поиск временно недоступен', 'error'); }
 }
 // ручной ввод — запасной вариант, если на карте нет пунктов этой службы
-function pmManualMode(on){
-  document.getElementById('pmInline').style.display = on ? 'none' : '';
-  document.getElementById('coShipAddr').style.display = on ? '' : 'none';
-  document.getElementById('coPicked').style.display = on ? 'none' : '';
+function pmManualMode(on){ PM.manual = !!on; coShipLayout(); }
+const coIsCourier = () => coState.mode === 'cdek' && coState.cdekType === 'courier';
+function coShipLayout(){
+  const courier = coIsCourier(), manual = !!PM.manual;
+  document.getElementById('pmInline').style.display = (!courier && !manual) ? '' : 'none';
+  document.getElementById('coPicked').style.display = (!courier && !manual) ? '' : 'none';
+  const ta = document.getElementById('coShipAddr');
+  ta.style.display = (courier || manual) ? '' : 'none';
+  ta.placeholder = courier ? 'Город, улица, дом, подъезд, этаж, квартира' : 'Город и адрес пункта выдачи';
+  document.getElementById('coShipLabel').textContent = courier ? 'Адрес доставки' : 'Выберите пункт выдачи';
+  document.getElementById('coCdekType').style.display = coState.mode === 'cdek' ? '' : 'none';
+  document.querySelectorAll('#coCdekType .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.ctype === coState.cdekType));
 }
 async function pmShow(){
   const svc = PM.service;
@@ -1857,7 +1869,7 @@ function coShipEnter(){
   if (PM.shown === svc) return;
   PM.shown = svc; PM.service = svc;
   if (coState.ppMode !== coState.mode) coShipReset();
-  pmShow();
+  if (!coIsCourier()) pmShow();
 }
 function coShipReset(){
   coState.ppId = null; coState.ppMode = null; coState.quote = null;
@@ -1865,16 +1877,27 @@ function coShipReset(){
   const pk = document.getElementById('coPicked');
   if (pk){ pk.textContent = 'Нажмите на точку на карте и выберите пункт'; pk.classList.remove('ok'); }
 }
-document.getElementById('coShipAddr')?.addEventListener('input', () => { coState.ppId = null; coState.quote = null; updateCheckoutSummary(); });
+let _coAddrT = null;
+document.getElementById('coShipAddr')?.addEventListener('input', () => {
+  coState.ppId = null; coState.quote = null; updateCheckoutSummary();
+  if (coIsCourier()){ clearTimeout(_coAddrT); _coAddrT = setTimeout(coRequote, 500); }   // цена курьера зависит от города в адресе
+});
+const coGoodsValue = () => { const sub = cartSubtotal(); return sub - (appliedPromo ? computePromoDiscount(appliedPromo, sub) : 0); };
 
 // стоимость доставки в выбранный пункт (считает сервер: 5Post — по зоне, СДЭК — по калькулятору API)
 async function coRequote(){
-  if (!['fivepost','cdek'].includes(coState.mode) || !coState.ppId || coState.ppMode !== coState.mode){ coState.quote = null; updateCheckoutSummary(); return; }
-  const id = coState.ppId, mode = coState.mode, pay = coState.pay;
+  if (!['fivepost','cdek'].includes(coState.mode)){ coState.quote = null; updateCheckoutSummary(); return; }
+  const courier = coIsCourier();
+  const addr = document.getElementById('coShipAddr').value.trim();
+  if (courier ? addr.length < 5 : (!coState.ppId || coState.ppMode !== coState.mode)){ coState.quote = null; updateCheckoutSummary(); return; }
+  const id = coState.ppId, mode = coState.mode, pay = coState.pay, kind = courier ? 'courier' : 'pvz';
+  const qs = new URLSearchParams({ mode, pay, kind, point_id: courier ? '' : id, address: courier ? addr : '', value: coGoodsValue() });
   try {
-    const r = await fetch('/api/shipping_quote?mode=' + mode + '&pay=' + pay + '&point_id=' + encodeURIComponent(id) + '&value=' + cartSubtotal());
+    const r = await fetch('/api/shipping_quote?' + qs);
     const q = r.ok ? await r.json() : null;
-    if (id === coState.ppId && mode === coState.mode && pay === coState.pay) coState.quote = q && q.known ? q : null;
+    const same = mode === coState.mode && pay === coState.pay && kind === (coIsCourier() ? 'courier' : 'pvz')
+      && (courier ? addr === document.getElementById('coShipAddr').value.trim() : id === coState.ppId);
+    if (same){ coState.quote = q && q.known ? q : null; if (courier) coState.ppMode = coState.mode; }
   } catch(e){ coState.quote = null; }
   updateCheckoutSummary();
 }
@@ -3053,7 +3076,7 @@ document.getElementById('qSubmitBtn').onclick = submitQuestion;
 
 
 // --- Оформление: самовывоз / доставка / время ---
-var coState = { mode:'pickup', point:null, when:'asap', ppId:null, ppMode:null, quote:null, pay:'prepay' };
+var coState = { mode:'pickup', point:null, when:'asap', ppId:null, ppMode:null, quote:null, pay:'prepay', cdekType:'pvz' };
 
 function pad2(n){ return String(n).padStart(2,'0'); }
 function todayStr(){ const d = new Date(); return `${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())}`; }
@@ -3111,11 +3134,15 @@ function renderCheckoutOpts(){
   const isShip = coState.mode === 'fivepost' || coState.mode === 'cdek';
   document.getElementById('coShipBox').style.display = isShip ? '' : 'none';
   document.getElementById('coPayPre').textContent = 'скидка ' + PREPAY_PCT + '%';
-  document.querySelectorAll('#coPay .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.pay === coState.pay));
+  document.querySelectorAll('#coCdekType .seg-btn').forEach(b => b.onclick = () => {
+  if (coState.cdekType === b.dataset.ctype) return;
+  coState.cdekType = b.dataset.ctype; coShipReset(); coState.cdekType = 'pvz'; PM.shown = ''; renderCheckoutOpts();
+});
+document.querySelectorAll('#coPay .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.pay === coState.pay));
   { const qt = shipQuoteText(), q = coState.quote;
-    const dlv = qt ? 'Доставка: ' + qt + (q && q.fee !== q.price ? ' (скидка ' + fmt(SHIP_DISCOUNT) + ' уже учтена)' : '') + (q && q.days_max ? ' · срок ' + (q.days_min && q.days_min !== q.days_max ? q.days_min + '–' : '') + q.days_max + ' дн.' : '') : 'Стоимость доставки рассчитается после выбора пункта';
+    const dlv = qt ? 'Доставка: ' + qt + (q && q.fee !== q.price ? ' (скидка ' + fmt(SHIP_DISCOUNT) + ' уже учтена)' : '') + (q && q.days_max ? ' · срок ' + (q.days_min && q.days_min !== q.days_max ? q.days_min + '–' : '') + q.days_max + ' дн.' : '') : (coIsCourier() ? 'Стоимость доставки рассчитается после ввода адреса' : 'Стоимость доставки рассчитается после выбора пункта');
     document.getElementById('coShipHint').textContent = (coState.pay === 'prepay' ? 'Скидка ' + PREPAY_PCT + '% на товар. ' : 'Скидки на товар нет. ') + dlv; }
-  if (isShip) coShipEnter(); else PM.shown = '';
+  if (isShip){ coShipEnter(); coShipLayout(); } else PM.shown = '';
   if (isShip && coState.ppId && !coState.quote) coRequote();
   document.getElementById('coWhenWrap').style.display = isShip ? 'none' : '';
   document.getElementById('coTimeBox').style.display = (!isShip && coState.when === 'time') ? '' : 'none';
@@ -3135,7 +3162,7 @@ function deliveryLine(d){
   if (!d) return '';
   const place = d.mode === 'delivery' ? `🚚 Личная доставка: ${d.address||'—'}`
     : d.mode === 'fivepost' ? `📦 5Post: ${d.address||'—'}`
-    : d.mode === 'cdek' ? `🚛 СДЭК: ${d.address||'—'}`
+    : d.mode === 'cdek' ? `🚛 СДЭК${d.cdek_type === 'courier' ? ' (курьер)' : ''}: ${d.address||'—'}`
     : `📍 Самовывоз: ${d.point||'—'}`;
   if (d.mode === 'fivepost' || d.mode === 'cdek') return place;
   let when = 'Как можно скорее';
@@ -3196,7 +3223,7 @@ async function submitOrder(){
     if (addrEl.value.trim().length < 5) return fail('Укажите адрес доставки', addrEl);
   }
   if (isShip && shipEl.value.trim().length < 5){
-    return fail('Выберите пункт выдачи на карте', shipEl);
+    return fail(coIsCourier() ? 'Укажите адрес доставки' : 'Выберите пункт выдачи на карте', shipEl);
   }
   if (!isShip && coState.when === 'time'){
     if (!dateEl.value) return fail('Выберите дату', dateEl);
@@ -3221,7 +3248,8 @@ async function submitOrder(){
       asap: isShip ? true : coState.when === 'asap',
       date: (!isShip && coState.when === 'time') ? dateEl.value : null,
       time: null,
-      pickup_point_id: (isShip && coState.ppMode === coState.mode) ? (coState.ppId || null) : null,
+      pickup_point_id: (isShip && !coIsCourier() && coState.ppMode === coState.mode) ? (coState.ppId || null) : null,
+      cdek_type: coState.mode === 'cdek' ? coState.cdekType : undefined,
       payment: isShip ? coState.pay : undefined,
     },
     promo_code: appliedPromo ? appliedPromo.code : undefined,
