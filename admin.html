@@ -2013,6 +2013,11 @@ function renderPoints(){
       <div class="muted" id="fpInfo">Проверяю…</div>
       <button class="btn-outline" id="fpSyncBtn" style="width:100%;margin-top:10px;" disabled>🔄 Загрузить пункты 5Post</button>
     </div>
+    <div class="fp-box" id="cdekBox" style="margin-bottom:12px;padding:12px;border:1px solid var(--line);border-radius:12px;">
+      <div style="font-weight:700;margin-bottom:4px;">СДЭК через API</div>
+      <div class="muted" id="cdekInfo">Проверяю…</div>
+      <button class="btn-outline" id="cdekSyncBtn" style="width:100%;margin-top:10px;" disabled>🔄 Загрузить пункты СДЭК</button>
+    </div>
     <details class="fp-box" id="shipBox" style="margin-bottom:12px;padding:12px;border:1px solid var(--line);border-radius:12px;">
       <summary style="font-weight:700;cursor:pointer;">💶 Стоимость доставки 5Post</summary>
       <div class="muted" style="margin-top:8px;">Отправка физлицом, предоплата, посылка XS. Цена = тариф зоны пункта + доплата за заявленную стоимость (сумму товаров).</div>
@@ -2034,6 +2039,7 @@ function renderPoints(){
   }
   document.getElementById('ppImportBtn').onclick = openImportModal;
   refreshFpStatus();
+  refreshCdekStatus();
   list.querySelectorAll('[data-pp-edit]').forEach(b => b.onclick = () => openPointModal(Number(b.dataset.ppEdit)));
   list.querySelectorAll('[data-pp-del]').forEach(b => b.onclick = async () => {
     const p = points.find(x => x.id === Number(b.dataset.ppDel));
@@ -2103,6 +2109,35 @@ document.addEventListener('click', async e => {
   try { await api('/api/admin/fivepost/sync', { method:'POST' }); } catch(err){ showToast(err.message); }
   refreshFpStatus();
   loadShipForm();
+});
+
+let cdekTimer = null;
+async function refreshCdekStatus(){
+  const info = document.getElementById('cdekInfo'), btn = document.getElementById('cdekSyncBtn');
+  if (!info || !btn) return;
+  try {
+    const st = await api('/api/admin/cdek/status');
+    if (!st.configured){
+      info.textContent = 'Ключи не подключены: добавьте CDEK_CLIENT_ID и CDEK_CLIENT_SECRET на сервере (Render → Environment) и перезапустите сервис.';
+      btn.disabled = true;
+    } else if (st.state === 'running'){
+      info.textContent = 'Идёт загрузка пунктов… это занимает до пары минут.';
+      btn.disabled = true;
+      clearTimeout(cdekTimer); cdekTimer = setTimeout(refreshCdekStatus, 2500);
+    } else {
+      const when = st.fetched_at ? new Date(st.fetched_at).toLocaleString('ru-RU') : null;
+      info.textContent = (st.count ? `Загружено пунктов: ${st.count}` + (when ? ` · обновлено ${when}` : '') : 'Пункты ещё не загружались.')
+        + (st.state === 'error' ? `\nОшибка: ${st.error}` : '');
+      info.style.whiteSpace = 'pre-wrap';
+      btn.disabled = false;
+    }
+  } catch(e){ info.textContent = e.message; }
+}
+document.addEventListener('click', async e => {
+  if (e.target.id !== 'cdekSyncBtn') return;
+  e.target.disabled = true;
+  try { await api('/api/admin/cdek/sync', { method:'POST' }); } catch(err){ showToast(err.message); }
+  refreshCdekStatus();
 });
 
 // геокодер OpenStreetMap (Nominatim) — вызывается из браузера админа

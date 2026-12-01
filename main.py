@@ -1796,7 +1796,8 @@ def public_config():
     return jsonify({"contact": SHOP_CONTACT, "delivery_fee": DELIVERY_FEE,
                     "free_delivery_from": FREE_DELIVERY_FROM, "personal_delivery_min": PERSONAL_DELIVERY_MIN, "pickup_points": PICKUP_POINTS,
                     "cashback_percent": CASHBACK_PERCENT, "max_points_percent": MAX_POINTS_PERCENT,
-                    "point_value": POINT_VALUE})
+                    "point_value": POINT_VALUE,
+                    "prepay_discount_percent": PREPAY_DISCOUNT_PERCENT, "ship_discount": SHIP_DISCOUNT})
 
 
 @app.route("/api/loyalty/balance", methods=["GET"])
@@ -1872,9 +1873,15 @@ def parse_delivery(raw):
             return None, "Укажите город и адрес пункта выдачи"
         d["address"] = address[:300]
         ppid = str(raw.get("pickup_point_id") or "").strip()
-        if re.fullmatch(r"[0-9A-Fa-f-]{8,64}", ppid):        # id пункта из API 5Post — нужен менеджеру для заказа
+        if mode == "fivepost" and re.fullmatch(r"[0-9A-Fa-f-]{8,64}", ppid):    # id пункта из API 5Post
             d["pickup_point_id"] = ppid
-        return d, None          # отправка: время не выбирается, стоимость уточнит менеджер
+        elif mode == "cdek" and re.fullmatch(r"[A-Za-z0-9_-]{2,30}", ppid):    # код пункта из API СДЭК
+            d["pickup_point_id"] = ppid
+        pay = str(raw.get("payment") or "").strip()
+        if pay not in ("prepay", "cod"):
+            return None, "Выберите: предоплата или оплата при получении"
+        d["payment"] = pay
+        return d, None          # отправка: время не выбирается
     else:
         address = (raw.get("address") or "").strip()
         if len(address) < 5:
@@ -1902,9 +1909,13 @@ def delivery_text(d):
         pp = f"\n🆔 ID пункта: {d['pickup_point_id']}" if d.get("pickup_point_id") else ""
         if d.get("shipping_price") is not None:
             cost = f"💰 Доставка (расчёт сайта): {fmt_price(d['shipping_price']) if d['shipping_price'] else 'бесплатно'}"
+            if d["shipping_price"] and d.get("fee") is not None:
+                cost += f", клиент платит {fmt_price(d['fee']) if d['fee'] else '0 ₽'} (скидка на доставку {fmt_price(d['shipping_price'] - d['fee'])})"
         else:
             cost = "💬 Стоимость доставки рассчитать и сообщить клиенту"
-        return f"📦 {SHIPPING_MODES[d['mode']]}: {d.get('address') or '—'}{pp}\n{cost}"
+        pay = ("\n💳 Предоплата (скидка на товар " + f"{PREPAY_DISCOUNT_PERCENT:g}%)") if d.get("payment") == "prepay" \
+            else ("\n💵 Оплата при получении (без скидки)" if d.get("payment") == "cod" else "")
+        return f"📦 {SHIPPING_MODES[d['mode']]}: {d.get('address') or '—'}{pp}\n{cost}{pay}"
     if d.get("mode") == "delivery":
         fee_txt = fmt_price(d["fee"]) if d.get("fee") else "бесплатно"
         line = f"🚚 Личная доставка ({fee_txt}): {d.get('address') or '—'}"
@@ -1950,10 +1961,11 @@ def create_order():
         abort(400, description=delivery_err)
 
     subtotal = sum(int(i.get("price") or 0) * int(i.get("qty") or 1) for i in items)
-    if delivery.get("mode") == "fivepost" and delivery.get("pickup_point_id"):
-        q = fp_quote(delivery["pickup_point_id"], subtotal)          # заявленная стоимость = сумма товаров
+    if delivery.get("mode") in SHIPPING_MODES and delivery.get("pickup_point_id"):
+        q = ship_quote(delivery["mode"], delivery["pickup_point_id"], subtotal, delivery.get("payment"))
         if q.get("known"):
             delivery["shipping_price"] = q["price"]
+            delivery["fee"] = ship_fee_after_discount(q["price"])     # клиент платит: расчёт − скидка на доставку
 
     tg_user = data.get("tg_user") or {}
     try:
@@ -1995,7 +2007,10 @@ def create_order():
                                    f"(до {max_points} баллов)")
 
     points_discount = round(points_to_spend * POINT_VALUE, 2)      # скидка в рублях = баллы * 0,5
-    total = round(goods_total - points_discount + delivery["fee"], 2)   # к оплате рублями
+    prepay_discount = 0
+    if delivery["mode"] in SHIPPING_MODES and delivery.get("payment") == "prepay":
+        prepay_discount = round(goods_total * PREPAY_DISCOUNT_PERCENT / 100.0, 2)    # скидка на товар за предоплату
+    total = round(goods_total - prepay_discount - points_discount + delivery["fee"], 2)   # к оплате рублями
     cashback = cashback_points(total) if customer_chat_id else 0       # баллы за оплаченные рубли
 
     # остатки только проверяем: списание — после того, как админ нажмёт «Принять»
@@ -2036,6 +2051,7 @@ def create_order():
         "goods_total": goods_total,
         "points_spent": points_to_spend,
         "points_discount": points_discount,
+        "prepay_discount": prepay_discount,
         "cashback": cashback,
         "loyalty_applied": bool(customer_chat_id),
         "messages": [],
@@ -2071,6 +2087,10 @@ def create_order():
     delivery_block = delivery_text(delivery)
     if delivery["mode"] == "delivery":
         fee_line = f"Доставка: {fmt_price(delivery['fee']) if delivery['fee'] else 'бесплатно'}\n"
+    elif delivery["mode"] in SHIPPING_MODES:
+        fee_line = (f"Скидка за предоплату: −{fmt_price(prepay_discount)}\n" if prepay_discount else "")
+        if delivery.get("shipping_price") is not None:
+            fee_line += f"Доставка (клиенту): {fmt_price(delivery['fee']) if delivery['fee'] else 'бесплатно'}\n"
     else:
         fee_line = ""
     loyalty_line = (f"Оплачено баллами: {points_to_spend} б. ({fmt_price(points_discount)}) | "
@@ -2730,7 +2750,11 @@ def fp_quote(point_id, value):
 @app.route("/api/shipping_quote", methods=["GET"])
 def public_shipping_quote():
     value = _num(request.args.get("value"), 0.0)
-    return jsonify(fp_quote(request.args.get("point_id", ""), value))
+    mode = "cdek" if request.args.get("mode") == "cdek" else "fivepost"
+    q = ship_quote(mode, request.args.get("point_id", ""), value, request.args.get("pay"))
+    if q.get("known"):
+        q["fee"] = ship_fee_after_discount(q["price"])
+    return jsonify(q)
 
 
 @app.route("/api/admin/shipping_config", methods=["GET"])
@@ -2767,6 +2791,211 @@ def admin_put_shipping_config():
     return jsonify(cfg)
 
 
+# --- Скидки на отправку (предоплата / доставка) ------------------------------------------
+PREPAY_DISCOUNT_PERCENT = _env_float("PREPAY_DISCOUNT_PERCENT", 10)   # скидка на товар при предоплате
+SHIP_DISCOUNT = _env_float("SHIP_DISCOUNT", 100)                      # скидка на доставку, ₽ (всегда)
+
+
+def ship_fee_after_discount(price):
+    return int(max(0, math.ceil(float(price)) - SHIP_DISCOUNT))
+
+
+def ship_quote(mode, point_id, value, pay=None):
+    if mode == "cdek":
+        return cdek_quote(point_id, pay)
+    return fp_quote(point_id, value)
+
+
+# --- СДЭК: пункты выдачи и расчёт доставки (API v2) ------------------------------------
+# Ключи лежат ТОЛЬКО в переменных окружения сервера (Render → Environment): CDEK_CLIENT_ID, CDEK_CLIENT_SECRET.
+CDEK_CLIENT_ID = (os.environ.get("CDEK_CLIENT_ID") or "").strip()
+CDEK_CLIENT_SECRET = (os.environ.get("CDEK_CLIENT_SECRET") or "").strip()
+CDEK_API_URL = (os.environ.get("CDEK_API_URL") or "https://api.cdek.ru").strip().rstrip("/")
+CDEK_FROM_CODE = int(_env_float("CDEK_FROM_CODE", 424))                 # код города-отправителя (424 — Казань)
+CDEK_TARIFF_PVZ = int(_env_float("CDEK_TARIFF_PVZ", 136))              # посылка склад-склад
+CDEK_TARIFF_POSTAMAT = int(_env_float("CDEK_TARIFF_POSTAMAT", 368))    # посылка склад-постамат
+CDEK_TARIFF_PREPAY = int(_env_float("CDEK_TARIFF_PREPAY", 0))          # 0 — по типу пункта; иначе свой тариф для предоплаты
+CDEK_TARIFF_COD = int(_env_float("CDEK_TARIFF_COD", 0))                # то же для оплаты при получении
+CDEK_PARCEL = {"weight": int(_env_float("CDEK_PARCEL_WEIGHT_G", 300)), "length": 20, "width": 15, "height": 10}
+CDEK_META_KEY = "cdek_points_v1"
+CDEK_STATE = {"state": "idle", "error": None}
+CDEK_CACHE = {"loaded": False, "points": [], "fetched_at": None, "idx": None}   # [code, name, address, lat, lng, city_code, type]
+CDEK_LOCK = threading.Lock()
+_CDEK_TOKEN = {"token": None, "exp": 0.0}
+_CDEK_QCACHE = {}
+
+
+def cdek_get_token(force=False):
+    if not force and _CDEK_TOKEN["token"] and time.time() < _CDEK_TOKEN["exp"]:
+        return _CDEK_TOKEN["token"]
+    body = urllib.parse.urlencode({"grant_type": "client_credentials", "client_id": CDEK_CLIENT_ID,
+                                   "client_secret": CDEK_CLIENT_SECRET}).encode()
+    status, raw = _fp_http("POST", f"{CDEK_API_URL}/v2/oauth/token", body,
+                           {"Content-Type": "application/x-www-form-urlencoded"})
+    try:
+        j = json.loads(raw.decode("utf-8"))
+    except Exception:
+        j = {}
+    token = j.get("access_token")
+    if status != 200 or not token:
+        snippet = raw.decode("utf-8", "replace")[:200].replace(CDEK_CLIENT_SECRET, "***")
+        raise RuntimeError(f"СДЭК не выдал токен (HTTP {status}): {snippet}")
+    _CDEK_TOKEN.update(token=token, exp=time.time() + max(60, int(j.get("expires_in") or 3600) - 120))
+    return token
+
+
+def _cdek_call(method, path, body=None, timeout=60):
+    """Запрос к API СДЭК с одним автоматическим обновлением токена. Возвращает (status, raw, headers)."""
+    for attempt in (0, 1):
+        token = cdek_get_token(force=bool(attempt))
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(f"{CDEK_API_URL}{path}", data=data, method=method,
+                                     headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.status, r.read(), r.headers
+        except urllib.error.HTTPError as e:
+            if e.code == 401 and not attempt:
+                continue
+            return e.code, e.read(), e.headers
+    return 0, b"", {}
+
+
+def cdek_parse_point(it):
+    try:
+        loc = it.get("location") or {}
+        lat, lng = float(loc.get("latitude")), float(loc.get("longitude"))
+        code = str(it["code"]).strip()
+    except (TypeError, ValueError, KeyError):
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9_-]{2,30}", code):
+        return None
+    ptype = str(it.get("type") or "PVZ").upper()
+    addr = str(loc.get("address_full") or loc.get("address") or "").strip()
+    name = str(it.get("name") or code).strip()
+    if ptype == "POSTAMAT":
+        name = "Постамат " + name
+    return [code, name[:120], addr[:200], round(lat, 6), round(lng, 6), loc.get("city_code"), ptype]
+
+
+def cdek_fetch_all():
+    out, page, size = [], 0, 1000
+    total_pages = 1
+    while page < total_pages and page < 100:
+        status, raw, hdr = _cdek_call("GET", f"/v2/deliverypoints?country_codes=RU&size={size}&page={page}")
+        if status != 200:
+            raise RuntimeError(f"СДЭК вернул HTTP {status}: {raw.decode('utf-8', 'replace')[:200]}")
+        items = json.loads(raw.decode("utf-8"))
+        try:
+            total_pages = int(hdr.get("x-total-pages") or 0) or (page + 2 if len(items) >= size else page + 1)
+        except (TypeError, ValueError):
+            total_pages = page + 2 if len(items) >= size else page + 1
+        for it in items or []:
+            p = cdek_parse_point(it)
+            if p:
+                out.append(p)
+        page += 1
+    return out
+
+
+def cdek_load_cache():
+    if CDEK_CACHE["loaded"]:
+        return
+    try:
+        with DocSession() as db:
+            row = db.get(Meta, CDEK_META_KEY)
+            raw = row.value if row else None
+        if raw:
+            j = json.loads(raw)
+            CDEK_CACHE["points"] = j.get("points") or []
+            CDEK_CACHE["fetched_at"] = j.get("fetched_at")
+    except Exception:
+        log.exception("Не удалось прочитать пункты СДЭК из базы")
+    CDEK_CACHE["loaded"] = True
+
+
+def cdek_sync_worker():
+    try:
+        pts = cdek_fetch_all()
+        if not pts:
+            raise RuntimeError("СДЭК вернул пустой список пунктов")
+        stamp = datetime.now(timezone.utc).isoformat()
+        with DocSession() as db:
+            val = json.dumps({"fetched_at": stamp, "points": pts}, ensure_ascii=False, separators=(",", ":"))
+            row = db.get(Meta, CDEK_META_KEY)
+            if row:
+                row.value = val
+            else:
+                db.add(Meta(key=CDEK_META_KEY, value=val))
+            db.commit()
+        CDEK_CACHE.update(points=pts, fetched_at=stamp, loaded=True, idx=None)
+        CDEK_STATE.update(state="idle", error=None)
+    except Exception as e:
+        log.exception("Синхронизация пунктов СДЭК не удалась")
+        CDEK_STATE.update(state="error", error=str(e)[:300])
+
+
+def cdek_status():
+    cdek_load_cache()
+    return {"configured": bool(CDEK_CLIENT_ID and CDEK_CLIENT_SECRET), "state": CDEK_STATE["state"],
+            "error": CDEK_STATE["error"], "count": len(CDEK_CACHE["points"]), "fetched_at": CDEK_CACHE["fetched_at"]}
+
+
+def cdek_point_by_code(code):
+    cdek_load_cache()
+    if CDEK_CACHE.get("idx") is None:
+        CDEK_CACHE["idx"] = {p[0]: p for p in CDEK_CACHE["points"]}
+    return CDEK_CACHE["idx"].get(str(code))
+
+
+def cdek_quote(code, pay=None):
+    """Цена доставки СДЭК до пункта по калькулятору API (до скидки на доставку)."""
+    if not (CDEK_CLIENT_ID and CDEK_CLIENT_SECRET):
+        return {"known": False}
+    p = cdek_point_by_code(code)
+    if not p or not p[5]:
+        return {"known": False}
+    tariff = (CDEK_TARIFF_PREPAY if pay == "prepay" else CDEK_TARIFF_COD if pay == "cod" else 0) \
+        or (CDEK_TARIFF_POSTAMAT if p[6] == "POSTAMAT" else CDEK_TARIFF_PVZ)
+    key = (p[0], tariff)
+    hit = _CDEK_QCACHE.get(key)
+    if hit and time.time() - hit[0] < 600:
+        return hit[1]
+    try:
+        status, raw, _h = _cdek_call("POST", "/v2/calculator/tariff", {
+            "tariff_code": tariff, "from_location": {"code": CDEK_FROM_CODE},
+            "to_location": {"code": int(p[5])}, "packages": [dict(CDEK_PARCEL)]}, timeout=20)
+        j = json.loads(raw.decode("utf-8"))
+        if status != 200 or j.get("total_sum") is None:
+            log.warning("СДЭК калькулятор: HTTP %s %s", status, raw.decode("utf-8", "replace")[:300])
+            return {"known": False}
+        q = {"known": True, "free": False, "price": int(math.ceil(float(j["total_sum"]))),
+             "days_min": j.get("period_min"), "days_max": j.get("period_max")}
+    except Exception:
+        log.exception("Не удалось рассчитать доставку СДЭК")
+        return {"known": False}
+    _CDEK_QCACHE[key] = (time.time(), q)
+    return q
+
+
+@app.route("/api/admin/cdek/status", methods=["GET"])
+def admin_cdek_status():
+    require_admin()
+    return jsonify(cdek_status())
+
+
+@app.route("/api/admin/cdek/sync", methods=["POST"])
+def admin_cdek_sync():
+    require_admin()
+    if not (CDEK_CLIENT_ID and CDEK_CLIENT_SECRET):
+        return jsonify({"error": "На сервере не заданы CDEK_CLIENT_ID и CDEK_CLIENT_SECRET (Render → Environment)"}), 400
+    with CDEK_LOCK:
+        if CDEK_STATE["state"] != "running":
+            CDEK_STATE.update(state="running", error=None)
+            threading.Thread(target=cdek_sync_worker, daemon=True).start()
+    return jsonify(cdek_status())
+
+
 PP_LIMIT = 400
 
 
@@ -2780,6 +3009,9 @@ def public_pickup_points():
     if service in ("", "fivepost") and request.args.get("south") is not None:
         fp_load_cache()
         pts += [p + ["fivepost"] for p in FP_CACHE["points"]]
+    if service in ("", "cdek") and request.args.get("south") is not None:
+        cdek_load_cache()
+        pts += [[p[0], p[1], p[2], p[3], p[4], "cdek"] for p in CDEK_CACHE["points"]]
     total = len(pts)
     truncated = False
     try:
