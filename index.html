@@ -3136,7 +3136,7 @@ function renderCheckoutOpts(){
   document.getElementById('coPayPre').textContent = 'скидка ' + PREPAY_PCT + '%';
   document.querySelectorAll('#coPay .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.pay === coState.pay));
   { const qt = shipQuoteText(), q = coState.quote;
-    const dlv = qt ? 'Доставка: ' + qt + (q && coState.mode === 'fivepost' && q.fee !== q.price ? ' (скидка ' + fmt(SHIP_DISCOUNT) + ' уже учтена)' : '') + (q && q.days_max ? ' · срок ' + (q.days_min && q.days_min !== q.days_max ? q.days_min + '–' : '') + q.days_max + ' дн.' : '') : (coIsCourier() ? 'Стоимость доставки рассчитается после ввода адреса' : 'Стоимость доставки рассчитается после выбора пункта');
+    const dlv = qt ? 'Доставка: ' + qt + '' + (q && q.days_max ? ' · срок ' + (q.days_min && q.days_min !== q.days_max ? q.days_min + '–' : '') + q.days_max + ' дн.' : '') : (coIsCourier() ? 'Стоимость доставки рассчитается после ввода адреса' : 'Стоимость доставки рассчитается после выбора пункта');
     document.getElementById('coShipHint').textContent = (coState.pay === 'prepay' ? 'Скидка ' + PREPAY_PCT + '% на товар. ' : 'Скидки на товар нет. ') + dlv; }
   if (isShip){ coShipEnter(); coShipLayout(); } else PM.shown = '';
   if (isShip && coState.ppId && !coState.quote) coRequote();
