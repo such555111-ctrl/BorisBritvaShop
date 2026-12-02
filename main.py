@@ -2973,9 +2973,7 @@ CDEK_PVZ_PREPAY_BASE = _env_float("CDEK_PVZ_PREPAY_BASE", 94)         # ПВЗ, 
 CDEK_PVZ_COD_BASE = _env_float("CDEK_PVZ_COD_BASE", 177)              # ПВЗ, оплата при получении (отправка юрлицом), ₽
 CDEK_COURIER_PREPAY_BASE = _env_float("CDEK_COURIER_PREPAY_BASE", 335)  # курьер, предоплата, ₽
 CDEK_COURIER_COD_BASE = _env_float("CDEK_COURIER_COD_BASE", 418)      # курьер, оплата при получении, ₽ (ПРЕДПОЛОЖЕНИЕ: 177 + разница курьер/ПВЗ)
-CDEK_INS_FREE = _env_float("CDEK_INS_FREE", 2000)                     # предоплата: страховка бесплатна до этой суммы товара
-CDEK_INS_STEP = _env_float("CDEK_INS_STEP", 1000)                     # дальше за каждую (начатую) тысячу…
-CDEK_INS_PER_STEP = _env_float("CDEK_INS_PER_STEP", 10)               # …плюс столько ₽
+CDEK_PREPAY_PCT = _env_float("CDEK_PREPAY_PCT", 0.7)                   # предоплата: страховка, % от стоимости товара
 CDEK_COD_PCT = _env_float("CDEK_COD_PCT", 2.65)                       # оплата при получении: 0,5 страховка + 0,15 приём оплаты + 2 вывод средств, % от товара
 CDEK_MARKUP_PCT = _env_float("CDEK_MARKUP_PCT", 0.7)                  # наценка на стоимость товара, % (и при предоплате, и при оплате при получении)
 CDEK_PACK = _env_float("CDEK_PACK", 10)                               # упаковка, ₽ — ко всем доставкам
@@ -2993,10 +2991,10 @@ def cdek_tariff_quote(kind, point_code, address, value, pay):
     if not in_kazan:
         return {"known": False}
     value = max(0.0, float(value or 0))
-    if pay == "prepay":
+    if pay == "prepay":      # ровно: база + % от стоимости товара (без доп. скидок и упаковки)
         base = CDEK_COURIER_PREPAY_BASE if kind == "courier" else CDEK_PVZ_PREPAY_BASE
-        steps = math.ceil((value - CDEK_INS_FREE) / CDEK_INS_STEP) if value > CDEK_INS_FREE else 0
-        raw = base + steps * CDEK_INS_PER_STEP
+        price = int(math.ceil(base + value * CDEK_PREPAY_PCT / 100.0))
+        return {"known": True, "free": False, "price": price, "markup": 0, "fee": price}
     else:
         base = CDEK_COURIER_COD_BASE if kind == "courier" else CDEK_PVZ_COD_BASE
         raw = base + value * CDEK_COD_PCT / 100.0
