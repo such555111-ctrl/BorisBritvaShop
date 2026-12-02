@@ -1599,7 +1599,7 @@
     </div>
     <div class="co-box" id="coDeliveryBox" style="display:none;">
       <div class="label" style="margin-top:14px;">Адрес доставки</div>
-      <textarea id="coAddress" class="text-input" style="min-height:64px;" placeholder="Улица, дом, подъезд, этаж, квартира"></textarea>
+      <textarea id="coAddress" class="text-input" style="min-height:64px;" placeholder="Метро, ТЦ"></textarea>
       <div id="coFreeHint" style="display:none;margin-top:8px;font-size:12.5px;font-weight:600;color:var(--accent-soft);"></div>
     </div>
     <div class="co-box" id="coShipBox" style="display:none;">
@@ -1617,7 +1617,7 @@
       <div class="label" style="margin-top:14px;">Оплата</div>
       <div class="seg" id="coPay">
         <button type="button" class="seg-btn active" data-pay="prepay">Предоплата<small id="coPayPre">скидка 10%</small></button>
-        <button type="button" class="seg-btn" data-pay="cod">Оплата при получении<small>без скидки</small></button>
+        <button type="button" class="seg-btn" data-pay="cod">Оплата при получении (нал, карта)<small>скидки нет</small></button>
       </div>
       <div class="co-hint" id="coShipHint"></div>
     </div>
@@ -1648,6 +1648,7 @@
     <div class="form-error" id="coError"></div>
 
     <button class="btn-primary" id="coSubmitBtn" style="margin-top:18px;">Подтвердить заказ</button>
+    <div id="coTomorrow" style="display:none;margin-top:10px;text-align:center;font-weight:700;font-size:14px;color:#16a34a;">🚚 Доставим завтра</div>
   </div>
 </div>
 
@@ -1750,6 +1751,7 @@ function pmInit(){
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom:19, attribution:'© OpenStreetMap' }).addTo(PM.map);
   let t = null;
   PM.map.on('moveend', () => { clearTimeout(t); t = setTimeout(pmRefresh, 350); });
+  PM.map.on('click', e => { if (coIsCourier()) pmPickHouse(e.latlng); });
   document.getElementById('pmMe').onclick = pmLocate;
   document.getElementById('pmFind').onclick = pmSearch;
   document.getElementById('pmSearch').addEventListener('keydown', e => { if (e.key === 'Enter'){ e.preventDefault(); pmSearch(); } });
@@ -1767,7 +1769,7 @@ async function pmFetch(){
   return j;
 }
 async function pmRefresh(){
-  if (!PM.map) return;
+  if (!PM.map || coIsCourier()) return;
   try { if (await pmFetch()) pmRenderMarkers(); } catch(e){}
 }
 function pmClearMarkers(){ Object.values(PM.markers).forEach(m => m.remove()); PM.markers = {}; PM.active = null; PM.points = []; }
@@ -1834,18 +1836,47 @@ async function pmSearch(){
   } catch(e){ showToast('Поиск временно недоступен', 'error'); }
 }
 // ручной ввод — запасной вариант, если на карте нет пунктов этой службы
-function pmManualMode(on){ PM.manual = !!on; coShipLayout(); }
+function pmManualMode(on){ PM.manual = !!on; PM.noMap = !!on; coShipLayout(); }
 const coIsCourier = () => coState.mode === 'cdek' && coState.cdekType === 'courier';
 function coShipLayout(){
   const courier = coIsCourier(), manual = !!PM.manual;
-  document.getElementById('pmInline').style.display = (!courier && !manual) ? '' : 'none';
-  document.getElementById('coPicked').style.display = (!courier && !manual) ? '' : 'none';
+  document.getElementById('pmInline').style.display = (courier || !manual) && !PM.noMap ? '' : 'none';
+  const pk = document.getElementById('coPicked');
+  pk.style.display = (!manual || courier) ? '' : 'none';
+  if (courier){ pk.textContent = 'Нажмите на дом на карте или впишите адрес. Квартиру и подъезд укажите в комментарии к заказу.'; pk.classList.remove('ok'); }
   const ta = document.getElementById('coShipAddr');
   ta.style.display = (courier || manual) ? '' : 'none';
-  ta.placeholder = courier ? 'Город, улица, дом, подъезд, этаж, квартира' : 'Город и адрес пункта выдачи';
-  document.getElementById('coShipLabel').textContent = courier ? 'Адрес доставки' : 'Выберите пункт выдачи';
+  ta.placeholder = courier ? 'Город, улица, дом' : 'Город и адрес пункта выдачи';
+  document.getElementById('coShipLabel').textContent = courier ? 'Выберите дом на карте' : 'Выберите пункт выдачи';
   document.getElementById('coCdekType').style.display = coState.mode === 'cdek' ? '' : 'none';
   document.querySelectorAll('#coCdekType .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.ctype === coState.cdekType));
+  document.getElementById('coComment').placeholder = courier ? 'Квартира, подъезд, этаж (обязательно)' : 'Вкус, цвет, пожелания (необязательно)';
+}
+// курьер: тап по карте → адрес дома (обратное геокодирование OpenStreetMap), его можно поправить руками
+async function pmPickHouse(ll){
+  if (PM.houseMarker) PM.houseMarker.setLatLng(ll);
+  else PM.houseMarker = L.marker(ll, { interactive:false }).addTo(PM.map);
+  const ta = document.getElementById('coShipAddr');
+  try {
+    const r = await fetch('https://nominatim.openstreetmap.org/reverse?format=json&zoom=18&addressdetails=1&accept-language=ru&lat=' + ll.lat + '&lon=' + ll.lng);
+    const j = await r.json(), a = j.address || {};
+    const city = a.city || a.town || a.village || a.municipality || a.county || '';
+    const street = a.road || a.pedestrian || a.neighbourhood || '';
+    const text = [city, street, a.house_number].filter(Boolean).join(', ');
+    if (!text) throw new Error('empty');
+    ta.value = text;
+    if (!a.house_number) showToast('Номер дома не определился — допишите его в адресе', 'error');
+  } catch(e){ showToast('Не удалось определить адрес — впишите его вручную', 'error'); }
+  coState.ppId = null; coState.quote = null; updateCheckoutSummary(); coRequote();
+}
+async function pmShowCourier(){
+  PM.noMap = false;
+  try { await pmLoadLeaflet(); } catch(e){ PM.noMap = true; coShipLayout(); return; }
+  PM.manual = false; coShipLayout();
+  pmInit();
+  pmClearMarkers();
+  setTimeout(() => { PM.map.invalidateSize(); const a = document.getElementById('coShipAddr').value; if (!a) PM.map.setView([PM_DEFAULT.lat, PM_DEFAULT.lng], 12); }, 80);
+  setTimeout(() => PM.map && PM.map.invalidateSize(), 400);
 }
 async function pmShow(){
   const svc = PM.service;
@@ -1869,11 +1900,12 @@ function coShipEnter(){
   if (PM.shown === svc) return;
   PM.shown = svc; PM.service = svc;
   if (coState.ppMode !== coState.mode) coShipReset();
-  if (!coIsCourier()) pmShow();
+  if (coIsCourier()) pmShowCourier(); else { PM.noMap = false; pmShow(); }
 }
 function coShipReset(){
   coState.ppId = null; coState.ppMode = null; coState.quote = null;
   const a = document.getElementById('coShipAddr'); if (a) a.value = '';
+  if (PM.houseMarker){ PM.houseMarker.remove(); PM.houseMarker = null; }
   const pk = document.getElementById('coPicked');
   if (pk){ pk.textContent = 'Нажмите на точку на карте и выберите пункт'; pk.classList.remove('ok'); }
 }
@@ -3140,6 +3172,7 @@ function renderCheckoutOpts(){
     document.getElementById('coShipHint').textContent = (coState.pay === 'prepay' ? 'Скидка ' + PREPAY_PCT + '% на товар. ' : 'Скидки на товар нет. ') + dlv; }
   if (isShip){ coShipEnter(); coShipLayout(); } else PM.shown = '';
   if (isShip && coState.ppId && !coState.quote) coRequote();
+  document.getElementById('coTomorrow').style.display = (coState.mode === 'delivery' && coState.when === 'asap') ? '' : 'none';
   document.getElementById('coWhenWrap').style.display = isShip ? 'none' : '';
   document.getElementById('coTimeBox').style.display = (!isShip && coState.when === 'time') ? '' : 'none';
   document.querySelectorAll('#coMode .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === coState.mode));
@@ -3209,7 +3242,7 @@ async function submitOrder(){
 
   const addrEl = document.getElementById('coAddress');
   const dateEl = document.getElementById('coDate');
-  [addrEl, dateEl].forEach(e => e.classList.remove('err'));
+  [addrEl, dateEl, document.getElementById('coComment')].forEach(e => e.classList.remove('err'));
   const fail = (msg, el) => {
     errEl.textContent = msg;
     if (el) el.classList.add('err');
@@ -3225,6 +3258,9 @@ async function submitOrder(){
   }
   if (isShip && shipEl.value.trim().length < 5){
     return fail(coIsCourier() ? 'Укажите адрес доставки' : 'Выберите пункт выдачи на карте', shipEl);
+  }
+  if (coIsCourier() && comment.length < 2){
+    return fail('В комментарии к заказу укажите квартиру и подъезд', document.getElementById('coComment'));
   }
   if (!isShip && coState.when === 'time'){
     if (!dateEl.value) return fail('Выберите дату', dateEl);
