@@ -1312,7 +1312,7 @@ def _nav_texts():
         "new": "Добро пожаловать! Есть несколько вариантов покупки🧐 Выберите метод ⬇️",
         "old": "Спасибо что остаетесь с нами!😇 Есть несколько методов покупки⬇️",
         "pickup": (
-            "Самовывозом заказ можно забрать в г. Казань на остановках Товарищеская или Калинина. "
+            "Самовывозом заказ можно забрать в г. Казань в ТЦ Горки Парк или у метро Горки. "
             "О времени обязательно договариваться заранее!!!🤓"
         ),
         "delivery": (
@@ -2764,7 +2764,8 @@ def fp_quote(point_id, value, pay=None):
         raw = base + extra
     discount = FP_SMALL_DISCOUNT if value <= FP_SMALL_ORDER else SHIP_DISCOUNT
     fee = int(math.ceil(max(0.0, raw - discount) + FP_PACK))
-    return {"known": True, "free": fee == 0, "price": int(math.ceil(raw)), "discount": int(discount), "fee": fee}
+    return {"known": True, "free": fee == 0, "price": int(math.ceil(raw)), "discount": int(discount), "fee": fee,
+            "kazan": "казан" in str(p[2] or "").lower()}
 
 
 @app.route("/api/shipping_quote", methods=["GET"])
@@ -2993,15 +2994,22 @@ def cdek_tariff_quote(kind, point_code, address, value, pay):
     else:
         in_kazan = "казан" in str(address or "").lower()
     if not in_kazan:
-        return {"known": False}
+        out = {"known": False}                         # цену назовёт менеджер, но срок покажем по калькулятору СДЭК
+        if kind == "pvz" and point_code and CDEK_CLIENT_ID and CDEK_CLIENT_SECRET:
+            api = cdek_quote(point_code, pay)
+            if api.get("known"):
+                out.update(days_min=api.get("days_min"), days_max=api.get("days_max"))
+        return out
     value = max(0.0, float(value or 0))
     if pay == "prepay":      # ровно: база + % от стоимости товара (без доп. скидок и упаковки)
         base = CDEK_COURIER_PREPAY_BASE if kind == "courier" else CDEK_PVZ_PREPAY_BASE
         price = int(math.ceil(base + value * CDEK_PREPAY_PCT / 100.0))
-        return {"known": True, "free": False, "price": price, "markup": 0, "fee": price}
+        return {"known": True, "free": False, "price": price, "markup": 0, "fee": price,
+                "kazan": True, "days_min": 1, "days_max": 1}
     base = CDEK_COURIER_COD_BASE if kind == "courier" else CDEK_PVZ_COD_BASE
     price = int(math.ceil(base + value * CDEK_COD_PCT / 100.0))
-    return {"known": True, "free": False, "price": price, "markup": 0, "fee": price}
+    return {"known": True, "free": False, "price": price, "markup": 0, "fee": price,
+            "kazan": True, "days_min": 1, "days_max": 1}
 
 
 def cdek_quote(code, pay=None):

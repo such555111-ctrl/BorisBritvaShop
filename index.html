@@ -1595,7 +1595,7 @@
     <div class="co-box" id="coPickupBox">
       <div class="label" style="margin-top:14px;">Пункт самовывоза</div>
       <div class="sizes" id="coPoints" style="margin-bottom:6px;"></div>
-      <div class="co-hint">Остановки Товарищеская или Калинина</div>
+      <div class="co-hint">ТЦ Горки Парк или метро Горки</div>
     </div>
     <div class="co-box" id="coDeliveryBox" style="display:none;">
       <div class="label" style="margin-top:14px;">Адрес доставки</div>
@@ -1903,7 +1903,7 @@ function coShipEnter(){
   if (coIsCourier()) pmShowCourier(); else { PM.noMap = false; pmShow(); }
 }
 function coShipReset(){
-  coState.ppId = null; coState.ppMode = null; coState.quote = null;
+  coState.ppId = null; coState.ppMode = null; coState.quote = null; coState.term = null;
   const a = document.getElementById('coShipAddr'); if (a) a.value = '';
   if (PM.houseMarker){ PM.houseMarker.remove(); PM.houseMarker = null; }
   const pk = document.getElementById('coPicked');
@@ -1921,7 +1921,7 @@ async function coRequote(){
   if (!['fivepost','cdek'].includes(coState.mode)){ coState.quote = null; updateCheckoutSummary(); return; }
   const courier = coIsCourier();
   const addr = document.getElementById('coShipAddr').value.trim();
-  if (courier ? addr.length < 5 : (!coState.ppId || coState.ppMode !== coState.mode)){ coState.quote = null; updateCheckoutSummary(); return; }
+  if (courier ? addr.length < 5 : (!coState.ppId || coState.ppMode !== coState.mode)){ coState.quote = null; coState.term = null; updateCheckoutSummary(); return; }
   const id = coState.ppId, mode = coState.mode, pay = coState.pay, kind = courier ? 'courier' : 'pvz';
   const qs = new URLSearchParams({ mode, pay, kind, point_id: courier ? '' : id, address: courier ? addr : '', value: coGoodsValue() });
   try {
@@ -1929,7 +1929,11 @@ async function coRequote(){
     const q = r.ok ? await r.json() : null;
     const same = mode === coState.mode && pay === coState.pay && kind === (coIsCourier() ? 'courier' : 'pvz')
       && (courier ? addr === document.getElementById('coShipAddr').value.trim() : id === coState.ppId);
-    if (same){ coState.quote = q && q.known ? q : null; if (courier) coState.ppMode = coState.mode; }
+    if (same){
+      coState.quote = q && q.known ? q : null;
+      coState.term = q ? { min:q.days_min, max:q.days_max, kazan:!!q.kazan } : null;
+      if (courier) coState.ppMode = coState.mode;
+    }
   } catch(e){ coState.quote = null; }
   updateCheckoutSummary();
 }
@@ -1986,6 +1990,7 @@ const slideBg = (url, p) => url ? `background-image:url('${url}');background-siz
 const media = p => slideBg(firstImage(p), p);
 
 let PRODUCTS = [];
+const newestFirst = list => list.slice().sort((a, b) => (b.id || 0) - (a.id || 0));   // сверху — последнее добавленное
 let cart = [];
 let appliedPromo = null; // { code, type, value }
 
@@ -3108,7 +3113,7 @@ document.getElementById('qSubmitBtn').onclick = submitQuestion;
 
 
 // --- Оформление: самовывоз / доставка / время ---
-var coState = { mode:'pickup', point:null, when:'asap', ppId:null, ppMode:null, quote:null, pay:'prepay', cdekType:'pvz' };
+var coState = { mode:'pickup', point:null, when:'asap', ppId:null, ppMode:null, quote:null, term:null, pay:'prepay', cdekType:'pvz' };
 
 function pad2(n){ return String(n).padStart(2,'0'); }
 function todayStr(){ const d = new Date(); return `${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())}`; }
@@ -3127,7 +3132,29 @@ function checkoutTotal(){
   return { subtotal, discount, fee, prepay, points: loy.spend, pointsRub: loy.spendRub, cashback, total };
 }
 
+// срок доставки: по Казани СДЭК — завтра, 5Post — послезавтра (+1 день); в другие города — расчётный срок СДЭК
+function termText(){
+  const t = coState.term;
+  if (!t) return '';
+  if (t.kazan) return coState.mode === 'fivepost' ? 'Доставим послезавтра или +1 день' : 'Доставим завтра';
+  if (t.max) return 'Срок доставки: ' + (t.min && t.min !== t.max ? t.min + '–' : '') + t.max + ' дн.';
+  return '';
+}
+function coRefreshShipInfo(){
+  const isShip = coState.mode === 'fivepost' || coState.mode === 'cdek';
+  const hintEl = document.getElementById('coShipHint');
+  const tm = isShip ? termText() : (coState.mode === 'delivery' && coState.when === 'asap' ? 'Доставим завтра' : '');
+  if (isShip){
+    const qt = shipQuoteText();
+    const dlv = qt ? 'Доставка: ' + qt : (coIsCourier() ? 'Стоимость доставки рассчитается после ввода адреса' : 'Стоимость доставки рассчитается после выбора пункта');
+    hintEl.textContent = (coState.pay === 'prepay' ? 'Скидка ' + PREPAY_PCT + '% на товар. ' : 'Скидки на товар нет. ') + dlv + (tm ? '. ' + tm : '');
+  }
+  const tEl = document.getElementById('coTomorrow');
+  tEl.textContent = tm ? '🚚 ' + tm : '';
+  tEl.style.display = tm ? '' : 'none';
+}
 function updateCheckoutSummary(){
+  coRefreshShipInfo();
   const s = checkoutTotal();
   document.getElementById('coSumGoods').textContent = fmt(s.subtotal - s.discount);
   const isDlv = coState.mode === 'delivery';
@@ -3167,12 +3194,8 @@ function renderCheckoutOpts(){
   document.getElementById('coShipBox').style.display = isShip ? '' : 'none';
   document.getElementById('coPayPre').textContent = 'скидка ' + PREPAY_PCT + '%';
   document.querySelectorAll('#coPay .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.pay === coState.pay));
-  { const qt = shipQuoteText(), q = coState.quote;
-    const dlv = qt ? 'Доставка: ' + qt + '' + (q && q.days_max ? ' · срок ' + (q.days_min && q.days_min !== q.days_max ? q.days_min + '–' : '') + q.days_max + ' дн.' : '') : (coIsCourier() ? 'Стоимость доставки рассчитается после ввода адреса' : 'Стоимость доставки рассчитается после выбора пункта');
-    document.getElementById('coShipHint').textContent = (coState.pay === 'prepay' ? 'Скидка ' + PREPAY_PCT + '% на товар. ' : 'Скидки на товар нет. ') + dlv; }
   if (isShip){ coShipEnter(); coShipLayout(); } else PM.shown = '';
   if (isShip && coState.ppId && !coState.quote) coRequote();
-  document.getElementById('coTomorrow').style.display = (coState.mode === 'delivery' && coState.when === 'asap') ? '' : 'none';
   document.getElementById('coWhenWrap').style.display = isShip ? 'none' : '';
   document.getElementById('coTimeBox').style.display = (!isShip && coState.when === 'time') ? '' : 'none';
   document.querySelectorAll('#coMode .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === coState.mode));
@@ -3443,7 +3466,7 @@ async function refreshProducts(force){
   try {
     const r = await fetch('products.json?_=' + Date.now(), { cache:'no-store' });
     if (!r.ok) return;
-    const data = await r.json();
+    const data = newestFirst(await r.json());
     const sig = list => list.map(p => p.id + ':' + p.stock + ':' + JSON.stringify(p.flavor_stock || null)).join(',');
     if (sig(data) === sig(PRODUCTS)) return;
     PRODUCTS = data;
@@ -3807,7 +3830,7 @@ grid.addEventListener('click', (e) => {
 }, true);
 
 fetch('products.json').then(r=>r.json()).then(data=>{
-  PRODUCTS = data;
+  PRODUCTS = newestFirst(data);
   buildSearchIndex();
   renderTicker();
   renderFilters();
